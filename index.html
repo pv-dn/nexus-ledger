@@ -397,12 +397,12 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261126-v69";
+const APP_BUILD = "20261201-v70";
 function registerServiceWorkerLater() {
   if (!("serviceWorker" in navigator)) return;
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=69", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=70", { updateViaCache: "none" });
       try { await reg.update(); } catch {}
       if (reg.waiting) {
         try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch {}
@@ -1225,20 +1225,24 @@ async function issueToSlip() {
   // 同一ブラウザ用の互換
   try { localStorage.setItem(BRIDGE_ISSUE_KEY, JSON.stringify(payload)); } catch {}
   const offlineNow = !navigator.onLine;
-  if (offlineNow) {
-    toast("ネットが切れています。つながったら自動で伝票へ送ります（送信待ち）", "error");
-  }
   try {
-    // 端末に保存済みなら、つながった時点で自動送信される（完了はサーバー確認後）
+    // 端末キャッシュ経由でキューに載せる（オフライン時は復帰後に同期）
     await addDoc(collection(db, ISSUE_PENDING_COL), payload);
-    toast(offlineNow ? "ネットが戻り、伝票へ送信しました" : "PCの伝票アプリへ送りました。PCでログインすると取り込まれます");
+    toast(
+      offlineNow
+        ? "送信待ちに入れました。ネット復帰後に伝票へ届きます"
+        : "PCの伝票アプリへ送りました。PCでログインすると取り込まれます"
+    );
   } catch (e) {
     console.error(e);
     const code = e && e.code ? String(e.code) : "";
+    const msg = String(e && e.message || "");
     toast(
-      code.includes("permission")
-        ? "送信権限エラーです。管理者に Firestore ルールの反映を依頼してください"
-        : "伝票への送信に失敗しました。ネット接続を確認してください",
+      code.includes("permission") || /permission|insufficient|denied/i.test(msg)
+        ? "送信権限エラーです。管理者に連絡してください"
+        : offlineNow
+          ? "オフラインのため送信キューに載せられませんでした。ネットを確認して再送してください"
+          : "伝票への送信に失敗しました。ネット接続を確認してください",
       "error"
     );
   }
@@ -1505,14 +1509,31 @@ function parseOcrDigits(text) {
   if (!Number.isFinite(n)) return { qty: "", raw };
   return { qty: String(n), raw };
 }
-/** 紙レイアウト想定: タイトル+見出しのあと品目行。点数は品名の右隣列 */
-async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
-  const Tesseract = await ensureTesseract();
+/** 撮影画像をOCR用に軽くする（タブレットのメモリ不足対策） */
+async function shrinkDataUrlForOcr(dataUrl, maxEdge = 1280) {
   const img = await loadImageFromUrl(dataUrl);
-  const maxW = 1600;
-  const scale = img.width > maxW ? maxW / img.width : 1;
+  const edge = Math.max(img.width, img.height) || 1;
+  const scale = edge > maxEdge ? maxEdge / edge : 1;
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  c.getContext("2d").drawImage(img, 0, 0, w, h);
+  return c.toDataURL("image/jpeg", 0.82);
+}
+/** 紙レイアウト想定: タイトル+見出しのあと品目行。点数は品名の右隣列 */
+async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
+  let Tesseract;
+  try {
+    Tesseract = await ensureTesseract();
+  } catch (e) {
+    throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
+  }
+  const slimUrl = await shrinkDataUrlForOcr(dataUrl);
+  const img = await loadImageFromUrl(slimUrl);
+  const w = img.width;
+  const h = img.height;
   const full = document.createElement("canvas");
   full.width = w;
   full.height = h;
@@ -1525,15 +1546,20 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   const bodyTop = Math.round(h * topFrac);
   const bodyH = Math.max(1, h - bodyTop);
   const rowH = bodyH / n;
-  // Excel列幅比: 品名≈0.30 / 点数≈0.18（A〜EのうちB）
-  const tensuX = Math.round(w * 0.30);
-  const tensuW = Math.max(24, Math.round(w * 0.18));
+  // 点数列をやや広めに取る（撮影ずれ対策）
+  const tensuX = Math.round(w * 0.26);
+  const tensuW = Math.max(28, Math.round(w * 0.22));
 
-  const worker = await Tesseract.createWorker("eng", 1, {
-    logger: m => {
-      if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
-    }
-  });
+  let worker;
+  try {
+    worker = await Tesseract.createWorker("eng", 1, {
+      logger: m => {
+        if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+      }
+    });
+  } catch (e) {
+    throw new Error("読み取りの準備に失敗しました。ネット接続を確認して再試行してください");
+  }
   await worker.setParameters({
     tessedit_char_whitelist: "0123456789",
     classify_bln_numeric_mode: "1"
@@ -1570,7 +1596,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
       rows.push({ name: itemNames[i], qty: parsed.qty, raw: parsed.raw });
     }
   } finally {
-    await worker.terminate();
+    try { await worker.terminate(); } catch {}
   }
   return rows;
 }
@@ -1610,24 +1636,34 @@ async function startPaperScanCamera() {
     render();
     return;
   }
-  try {
-    _paperScanStream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 }
-      }
-    });
-    const video = document.getElementById("paper-scan-video");
-    if (video) {
-      video.srcObject = _paperScanStream;
-      await video.play().catch(() => {});
+  // 読み取り部品を先に取りにいく（初回はネットが必要）
+  ensureTesseract().catch(() => {});
+  const tries = [
+    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } },
+    { audio: false, video: { facingMode: "environment" } },
+    { audio: false, video: true }
+  ];
+  let lastErr = null;
+  for (const constr of tries) {
+    try {
+      _paperScanStream = await navigator.mediaDevices.getUserMedia(constr);
+      lastErr = null;
+      break;
+    } catch (e) {
+      lastErr = e;
+      console.warn("getUserMedia try failed", constr, e);
     }
-  } catch (e) {
-    console.warn(e);
+  }
+  if (!_paperScanStream) {
+    console.warn(lastErr);
     state.paperScan.camError = "カメラを開けませんでした。権限を許可するか、「画像ファイルから選ぶ」を使ってください";
     render();
+    return;
+  }
+  const video = document.getElementById("paper-scan-video");
+  if (video) {
+    video.srcObject = _paperScanStream;
+    await video.play().catch(() => {});
   }
 }
 function capturePaperScanFromVideo() {
@@ -3214,14 +3250,12 @@ async function saveLedger() {
   state.ledgers = applyLedgerRetention([record, ...state.ledgers]);
   try {
     // 写真は先に共有コレクションへ（ledgerRecords に dataUrl を載せると 1MB で落ちやすい）
+    // 写真共有失敗でも数量保存・伝票送信は止めない
     let photoShared = false;
+    let photoFailed = false;
     if (hasPhotoMemos(record)) {
       photoShared = await pushSharedPhotoSaved(record);
-      if (!photoShared) {
-        toast("写真のクラウド共有に失敗しました。ネットを確認してから再保存してください", "error");
-        state.ledgers = state.ledgers.filter(l => l.id !== record.id);
-        return null;
-      }
+      if (!photoShared) photoFailed = true;
     }
     if (state.demoMode) {
       cacheLedgers();
@@ -3234,12 +3268,16 @@ async function saveLedger() {
       await pruneOldLedgersFromCloud();
       cacheLedgers();
     }
+    if (photoFailed) {
+      toast("台帳は保存しました。写真の共有だけ失敗（ネットを確認して写真を撮り直してください）", "error");
+    } else {
     toast(state.demoMode
       ? (IS_DEMO ? "台帳を保存しました（デモ・この端末のみ）"
         : SKIP_LOGIN && !IS_LOCAL
           ? (photoShared ? "台帳を保存しました（写真は他端末・伝票と共有）" : "台帳を保存しました（仮運用・この端末のみ）")
           : "台帳を保存しました（試用・この端末のみ）")
       : (photoShared ? "台帳を保存しました（写真共有済み）" : "台帳を保存しました"));
+    }
     state.items = state.items.map(it => ({ ...it, inQty: "", outQty: "" }));
     setCurrentPhotoMemos([]); // 保存した客先の写真だけクリア（他客先の下書きは残す）
     state.focus = null;
