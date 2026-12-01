@@ -805,8 +805,81 @@
     };
   }
 
+  /**
+   * リアルタイム用の軽量 native 検出（OpenCVなし）。
+   * @param {HTMLVideoElement|HTMLCanvasElement|HTMLImageElement} source
+   * @param {object} [opts]
+   * @returns {{ok:boolean,corners?:number[][],method?:string,areaRatio?:number,aspect?:number,score?:number,frame?:{w:number,h:number},elapsedMs:number,reason?:string}}
+   */
+  function detectNativeFrame(source, opts) {
+    const t0 = nowMs();
+    const aspect = Number(opts && opts.aspect) || DEFAULT_ASPECT;
+    const maxEdge = Math.max(160, Number(opts && opts.maxEdge) || 480);
+    let sw = 0;
+    let sh = 0;
+    if (source && source.videoWidth) {
+      sw = source.videoWidth;
+      sh = source.videoHeight;
+    } else if (source && source.naturalWidth) {
+      sw = source.naturalWidth;
+      sh = source.naturalHeight;
+    } else if (source && source.width) {
+      sw = source.width;
+      sh = source.height;
+    }
+    if (!sw || !sh) {
+      return { ok: false, reason: "no_frame", elapsedMs: Math.round(nowMs() - t0) };
+    }
+    const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+    const w = Math.max(32, Math.round(sw * scale));
+    const h = Math.max(32, Math.round(sh * scale));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    try {
+      ctx.drawImage(source, 0, 0, w, h);
+    } catch (e) {
+      return { ok: false, reason: "draw_failed", elapsedMs: Math.round(nowMs() - t0) };
+    }
+    const id = ctx.getImageData(0, 0, w, h);
+    const gray = new Uint8ClampedArray(w * h);
+    for (let i = 0, p = 0; i < id.data.length; i += 4, p++) {
+      gray[p] = (id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114) | 0;
+    }
+    const blurred = boxBlurGray(gray, w, h, 1);
+    const allCands = [];
+    allCands.push(...collectNativeCandidates(blurred, w, h, "native-blob"));
+    try {
+      const boosted = localContrastGray(blurred, w, h);
+      allCands.push(...collectNativeCandidates(boosted, w, h, "native-localcontrast"));
+    } catch {}
+    const { best } = pickBestCandidate(allCands, w, h, aspect);
+    if (!best) {
+      return {
+        ok: false,
+        reason: "no_quad",
+        frame: { w: sw, h: sh },
+        elapsedMs: Math.round(nowMs() - t0)
+      };
+    }
+    const inv = 1 / scale;
+    const corners = best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+    return {
+      ok: true,
+      corners,
+      method: best.method,
+      areaRatio: best.areaRatio,
+      aspect: best.aspect,
+      score: best.score,
+      frame: { w: sw, h: sh },
+      elapsedMs: Math.round(nowMs() - t0)
+    };
+  }
+
   global.PaperWarp = {
     detectAndWarp,
+    detectNativeFrame,
     ensureOpenCv,
     hintForReason,
     annotateCorners

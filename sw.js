@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v87";
+const CACHE_NAME = "nexus-ledger-v88";
 const SHELL = [
   "./index.html",
   "./guide.html",
@@ -6,6 +6,7 @@ const SHELL = [
   "./paper-template.svg",
   "./paper-warp.js",
   "./paper-warp-cv.worker.js",
+  "./paper-scanner.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];

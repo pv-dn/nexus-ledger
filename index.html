@@ -170,6 +170,11 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .paper-scan-panel.camera-mode .paper-scan-video{width:100%;height:100%;max-height:none;object-fit:contain;background:#000}
 .paper-scan-guide{position:absolute;pointer-events:none;z-index:2;box-sizing:border-box;box-shadow:0 0 0 9999px rgba(0,0,0,.52)}
 .paper-scan-guide img{width:100%;height:100%;display:block;opacity:.82;object-fit:fill}
+.paper-scan-track{position:absolute;pointer-events:none;z-index:2;overflow:visible;display:none}
+.paper-scan-track-poly{fill:rgba(255,145,0,.10);stroke:#FF9100;stroke-width:4;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.paper-scan-track.is-stale .paper-scan-track-poly{fill:rgba(255,145,0,.04);stroke:#FF9100;stroke-opacity:.42}
+.paper-scan-track.is-live .paper-scan-track-poly{stroke-opacity:1}
+.paper-scan-debug{position:absolute;left:8px;top:8px;z-index:4;max-width:92%;padding:6px 8px;border-radius:8px;background:rgba(0,0,0,.72);color:#9fe870;font-size:11px;line-height:1.35;font-family:ui-monospace,Consolas,monospace;pointer-events:none;white-space:normal}
 .paper-scan-panel.camera-mode .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;line-height:1.4;text-align:center;z-index:3}
 .paper-scan-panel.camera-mode .paper-scan-actions{flex:0 0 auto;margin:0;padding:12px 12px calc(14px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(0,0,0,.82);border-top:1px solid rgba(255,255,255,.14);z-index:2}
 .paper-scan-btn-file{flex:0 0 auto;min-height:52px;padding:10px 12px;border:1px solid rgba(255,255,255,.35);border-radius:10px;background:rgba(255,255,255,.12);color:#fff;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;max-width:34vw;line-height:1.25}
@@ -285,6 +290,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 <body>
 <div id="root"><div class="login-wrap"><div class="login-card"><h1>入出荷台帳</h1><p>読込中…</p></div></div></div>
 <script src="./paper-warp.js"></script>
+<script src="./paper-scanner.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, collection, addDoc, query, orderBy, limit, getDocs, where, deleteDoc } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
@@ -482,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v87-camera-field";
+const APP_BUILD = "20261201-v88-scanner-phase-a";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -572,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=87", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=88", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2347,7 +2353,41 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   };
 }
 let _paperScanStream = null;
+function stopPaperScannerLoop() {
+  try {
+    if (window.PaperScanner && typeof window.PaperScanner.stop === "function") {
+      window.PaperScanner.stop();
+    }
+  } catch {}
+}
+function startPaperScannerLoop() {
+  stopPaperScannerLoop();
+  if (!isPaperWarpAssistAvailable() || getPaperScanMode() !== "assist") return;
+  if (!state.paperScan || state.paperScan.phase !== "camera") return;
+  const video = document.getElementById("paper-scan-video");
+  const wrap = video && video.parentElement;
+  if (!video || !wrap || !window.PaperScanner) return;
+  try {
+    window.PaperScanner.start({
+      video,
+      overlayRoot: wrap,
+      aspect: PAPER_FORM.aspect,
+      onUpdate: snap => {
+        const hint = document.getElementById("paper-scan-cam-hint");
+        if (!hint || !state.paperScan || state.paperScan.phase !== "camera") return;
+        if (state.paperScan.camError) return;
+        // Phase A: 追従枠が主。文言は最小限（詳細ガイドは Phase B）
+        if (snap.status === "live") hint.textContent = "台帳を認識中。そのまま「シャッター」";
+        else if (snap.status === "stale") hint.textContent = "探しています… 紙の四隅が見える位置へ";
+        else hint.textContent = "紙の四隅が見えるように向けてください";
+      }
+    });
+  } catch (e) {
+    console.warn("PaperScanner.start failed", e);
+  }
+}
 function stopPaperScanCamera() {
+  stopPaperScannerLoop();
   try {
     (_paperScanStream?.getTracks?.() || []).forEach(t => t.stop());
   } catch {}
@@ -2408,6 +2448,7 @@ async function startPaperScanCamera() {
     video.srcObject = _paperScanStream;
     const onReady = () => {
       layoutPaperScanGuide();
+      if (getPaperScanMode() === "assist") startPaperScannerLoop();
     };
     video.onloadedmetadata = onReady;
     await video.play().catch(() => {});
@@ -2793,15 +2834,15 @@ function renderPaperScanModal() {
     const assist = trialOk && mode === "assist";
     const custHint = assist
       ? (state.customer
-        ? `客先「${esc(state.customer)}」の紙を、四隅が見えるように写して撮影してください。`
-        : "紙の四隅が見えるように写して撮影してください。傾きはあとで補正します。")
+        ? `客先「${esc(state.customer)}」の台帳へ向けてください。オレンジの枠が紙に追従します。`
+        : "台帳へ向けてください。オレンジの枠が紙に追従します。傾きはあとで補正します。")
       : (state.customer
         ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
         : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
     const modeToggle = trialOk ? `
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
           <button type="button" id="paper-scan-mode-classic" style="padding:6px 10px;border-radius:8px;border:1px solid ${assist ? "rgba(255,255,255,.35)" : "#FF9100"};background:${assist ? "rgba(255,255,255,.12)" : "rgba(255,145,0,.35)"};color:#fff;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer">従来方式</button>
-          <button type="button" id="paper-scan-mode-assist" style="padding:6px 10px;border-radius:8px;border:1px solid ${assist ? "#FF9100" : "rgba(255,255,255,.35)"};background:${assist ? "rgba(255,145,0,.35)" : "rgba(255,255,255,.12)"};color:#fff;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer">おまかせ補正</button>
+          <button type="button" id="paper-scan-mode-assist" style="padding:6px 10px;border-radius:8px;border:1px solid ${assist ? "#FF9100" : "rgba(255,255,255,.35)"};background:${assist ? "rgba(255,145,0,.35)" : "rgba(255,255,255,.12)"};color:#fff;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer">台帳スキャナー</button>
         </div>` : "";
     return `
     <div class="paper-scan-overlay camera-open" id="paper-scan-overlay">
@@ -2809,7 +2850,7 @@ function renderPaperScanModal() {
         <div class="paper-scan-cam-top">
           <button type="button" class="paper-scan-btn-back" id="paper-scan-cancel" aria-label="前の画面に戻る">← 戻る</button>
           <div class="paper-scan-cam-copy">
-            <h3>紙の点数を撮影</h3>
+            <h3>${assist ? "台帳スキャナー" : "紙の点数を撮影"}</h3>
             <p>${custHint}</p>
             ${modeToggle}
           </div>
@@ -2819,7 +2860,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "紙の四隅が見えるように合わせて「シャッター」" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "紙の四隅が見えるように向けてください" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -5311,14 +5352,34 @@ function render() {
     if (pickFile) pickFile.onclick = () => pickPaperScanFile();
     const modeClassic = document.getElementById("paper-scan-mode-classic");
     if (modeClassic) modeClassic.onclick = () => {
+      stopPaperScannerLoop();
       setPaperScanMode("classic");
       if (state.paperScan) render();
-      setTimeout(() => layoutPaperScanGuide(), 50);
+      setTimeout(() => {
+        layoutPaperScanGuide();
+        if (_paperScanStream) {
+          const video = document.getElementById("paper-scan-video");
+          if (video && video.srcObject !== _paperScanStream) {
+            video.srcObject = _paperScanStream;
+            video.play().catch(() => {});
+          }
+        }
+      }, 50);
     };
     const modeAssist = document.getElementById("paper-scan-mode-assist");
     if (modeAssist) modeAssist.onclick = () => {
       setPaperScanMode("assist");
       if (state.paperScan) render();
+      setTimeout(() => {
+        if (_paperScanStream) {
+          const video = document.getElementById("paper-scan-video");
+          if (video) {
+            if (video.srcObject !== _paperScanStream) video.srcObject = _paperScanStream;
+            video.play().catch(() => {});
+          }
+          startPaperScannerLoop();
+        }
+      }, 50);
     };
     const warpContinue = document.getElementById("paper-scan-warp-continue");
     if (warpContinue) warpContinue.onclick = () => continuePaperScanAfterWarpPreview();
@@ -5360,6 +5421,11 @@ function render() {
       }
       layoutPaperScanGuide();
       setTimeout(layoutPaperScanGuide, 120);
+      if (getPaperScanMode() === "assist") {
+        setTimeout(() => startPaperScannerLoop(), 80);
+      } else {
+        stopPaperScannerLoop();
+      }
     }
   }
 
