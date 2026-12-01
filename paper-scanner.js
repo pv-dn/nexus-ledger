@@ -1,7 +1,7 @@
 /**
- * 台帳専用カメラスキャナー（Phase A）
- * - 撮影前の軽量 native 検出で追従枠を出す
- * - 一時未検出は stale ホールド（成功扱いしない）
+ * 台帳専用カメラスキャナー（Phase A+）
+ * - 探索（全画面）と追跡（直前四隅ROI）のハイブリッド
+ * - 一時未検出は stale（成功扱いしない）／アンカーは一定時間保持して再追跡
  * - 検出負荷に応じて間隔を自動調整
  * - カメラ終了・裏遷移でループ停止
  * - ?scannerDebug=1 のときだけ計測オーバーレイ
@@ -10,11 +10,16 @@
   "use strict";
 
   const DEFAULT_ASPECT = 0.8129;
-  const STALE_MS = 450;
-  const SMOOTH = 0.38;
+  /** 表示ホールド（成功扱いにはしない） */
+  const STALE_MS = 1200;
+  /** 連続ミスでアンカー破棄→再探索 */
+  const TRACK_LOST_MS = 1800;
+  const SMOOTH = 0.32;
   const INTERVAL_MIN = 70;
   const INTERVAL_MAX = 220;
   const INTERVAL_START = 100;
+  /** 追跡中でも定期的に全画面探索して再アンカー */
+  const REANCHOR_EVERY = 8;
 
   let running = false;
   let wantRun = false;
@@ -30,16 +35,23 @@
   let detecting = false;
   let smoothCorners = null;
   let lastLive = null; // { corners, t, meta }
+  let trackAnchor = null; // { corners, since }
+  let trackMode = false;
+  let framesSinceReanchor = 0;
+  let missSince = 0;
   let status = "searching"; // searching | live | stale
   let stats = {
     detects: 0,
     hits: 0,
     misses: 0,
+    tracks: 0,
+    searches: 0,
     lastDetectMs: 0,
     avgDetectMs: 0,
     effFps: 0,
     intervalMs: INTERVAL_START,
-    status: "searching"
+    status: "searching",
+    mode: "search"
   };
   let detectTimes = [];
   let onUpdate = null;
@@ -136,18 +148,20 @@
   function updateDebug() {
     stats.status = status;
     stats.intervalMs = Math.round(intervalMs);
+    stats.mode = trackMode ? "track" : "search";
     if (detectTimes.length) {
       const sum = detectTimes.reduce((a, b) => a + b, 0);
       stats.avgDetectMs = Math.round(sum / detectTimes.length);
     }
     if (debugEl) {
       debugEl.textContent = [
-        `PhaseA`,
         `status=${status}`,
+        `mode=${stats.mode}`,
         `detect=${stats.lastDetectMs}ms avg=${stats.avgDetectMs}ms`,
-        `interval=${stats.intervalMs}ms ~${(1000 / Math.max(stats.intervalMs, 1)).toFixed(1)}hz`,
+        `interval=${stats.intervalMs}ms`,
         `eff=${stats.effFps.toFixed(1)}fps`,
-        `hit=${stats.hits}/${stats.detects}`
+        `hit=${stats.hits}/${stats.detects}`,
+        `trk=${stats.tracks} src=${stats.searches}`
       ].join(" · ");
     }
     if (typeof onUpdate === "function") {
@@ -156,6 +170,7 @@
           status,
           live: status === "live",
           stale: status === "stale",
+          trackMode,
           corners: smoothCorners,
           stats: { ...stats }
         });
@@ -177,9 +192,14 @@
     detectTimes.push(stats.lastDetectMs);
     if (detectTimes.length > 30) detectTimes.shift();
     adaptInterval(stats.lastDetectMs);
+    if (res && res.mode === "track") stats.tracks += 1;
+    else stats.searches += 1;
 
     if (res && res.ok && res.corners && res.corners.length === 4) {
       stats.hits += 1;
+      missSince = 0;
+      trackMode = true;
+      framesSinceReanchor += 1;
       lastLive = {
         corners: res.corners,
         t,
@@ -189,6 +209,7 @@
           score: res.score
         }
       };
+      trackAnchor = { corners: res.corners, since: trackAnchor ? trackAnchor.since : t };
       smoothCorners = smoothCorners
         ? lerpCorners(smoothCorners, res.corners, SMOOTH)
         : res.corners.map(p => [p[0], p[1]]);
@@ -196,13 +217,21 @@
       paintFrame(smoothCorners, "live");
     } else {
       stats.misses += 1;
-      if (lastLive && (t - lastLive.t) < STALE_MS) {
-        // 表示だけホールド。status は stale（成功扱いしない）
-        status = "stale";
-        paintFrame(smoothCorners || lastLive.corners, "stale");
+      if (!missSince) missSince = t;
+      const missFor = t - missSince;
+      const holdCorners = smoothCorners || (trackAnchor && trackAnchor.corners) || (lastLive && lastLive.corners);
+      if (holdCorners && missFor < TRACK_LOST_MS) {
+        // アンカーは残して次フレームも追跡。表示は stale（成功扱いしない）
+        trackMode = true;
+        status = missFor < STALE_MS ? "stale" : "stale";
+        paintFrame(holdCorners, "stale");
       } else {
+        trackMode = false;
+        trackAnchor = null;
         lastLive = null;
         smoothCorners = null;
+        missSince = 0;
+        framesSinceReanchor = 0;
         status = "searching";
         paintFrame(null, "searching");
       }
@@ -221,7 +250,33 @@
     detecting = true;
     const t0 = nowMs();
     try {
-      const res = detect(video, { aspect, maxEdge: 480 });
+      const prior = (trackAnchor && trackAnchor.corners)
+        || (lastLive && lastLive.corners)
+        || smoothCorners
+        || null;
+      const forceSearch = !trackMode || !prior || framesSinceReanchor >= REANCHOR_EVERY;
+      let res;
+      if (!forceSearch) {
+        res = detect(video, {
+          aspect,
+          maxEdge: 420,
+          mode: "track",
+          priorCorners: prior
+        });
+        // 追跡失敗時は同フレームで探索にフォールバック
+        if (!res || !res.ok) {
+          res = detect(video, { aspect, maxEdge: 520, mode: "search" });
+          framesSinceReanchor = 0;
+        }
+      } else {
+        res = detect(video, {
+          aspect,
+          maxEdge: 520,
+          mode: "search",
+          priorCorners: prior || undefined
+        });
+        framesSinceReanchor = 0;
+      }
       applyDetectResult(res || { ok: false, elapsedMs: Math.round(nowMs() - t0) });
     } catch (e) {
       applyDetectResult({ ok: false, elapsedMs: Math.round(nowMs() - t0), reason: "error" });
@@ -238,33 +293,33 @@
     if (document.visibilityState === "hidden") return;
     const t = typeof ts === "number" ? ts : nowMs();
     if (t - lastTickAt < intervalMs) {
-      // stale 期限切れの見た目更新だけ
-      if (status === "stale" && lastLive && (nowMs() - lastLive.t) >= STALE_MS) {
-        lastLive = null;
-        smoothCorners = null;
-        status = "searching";
-        paintFrame(null, "searching");
-        updateDebug();
-      } else if (status === "live" && smoothCorners) {
-        layoutTrackToVideo();
+      if (status === "stale" || status === "live") {
+        if (missSince && (nowMs() - missSince) >= TRACK_LOST_MS) {
+          trackMode = false;
+          trackAnchor = null;
+          lastLive = null;
+          smoothCorners = null;
+          missSince = 0;
+          status = "searching";
+          paintFrame(null, "searching");
+          updateDebug();
+        } else if (smoothCorners || (trackAnchor && trackAnchor.corners)) {
+          layoutTrackToVideo();
+        }
       }
       return;
     }
     const before = nowMs();
     runDetect();
     const dt = Math.max(1, nowMs() - before);
-    // 実効 fps は検出実行ベース
     stats.effFps = 1000 / Math.max(intervalMs, dt);
   }
 
   function bindLifecycle() {
     if (!visibilityHandler) {
       visibilityHandler = () => {
-        if (document.visibilityState === "hidden") {
-          pauseLoop();
-        } else if (wantRun) {
-          resumeLoop();
-        }
+        if (document.visibilityState === "hidden") pauseLoop();
+        else if (wantRun) resumeLoop();
       };
       document.addEventListener("visibilitychange", visibilityHandler);
     }
@@ -313,13 +368,6 @@
     }
   }
 
-  /**
-   * @param {object} opts
-   * @param {HTMLVideoElement} opts.video
-   * @param {HTMLElement} opts.overlayRoot  video-wrap
-   * @param {number} [opts.aspect]
-   * @param {function} [opts.onUpdate]
-   */
   function start(opts) {
     stop();
     video = opts && opts.video;
@@ -331,16 +379,23 @@
     intervalMs = INTERVAL_START;
     smoothCorners = null;
     lastLive = null;
+    trackAnchor = null;
+    trackMode = false;
+    framesSinceReanchor = 0;
+    missSince = 0;
     status = "searching";
     stats = {
       detects: 0,
       hits: 0,
       misses: 0,
+      tracks: 0,
+      searches: 0,
       lastDetectMs: 0,
       avgDetectMs: 0,
       effFps: 0,
       intervalMs: INTERVAL_START,
-      status: "searching"
+      status: "searching",
+      mode: "search"
     };
     detectTimes = [];
     ensureOverlay();
@@ -362,6 +417,8 @@
     trackPoly = null;
     smoothCorners = null;
     lastLive = null;
+    trackAnchor = null;
+    trackMode = false;
     status = "searching";
     onUpdate = null;
     detecting = false;
@@ -372,18 +429,22 @@
   }
 
   function getStats() {
-    return { ...stats, status, staleMs: STALE_MS };
+    return { ...stats, status, staleMs: STALE_MS, trackLostMs: TRACK_LOST_MS };
   }
 
   function getSnapshot() {
+    const held = smoothCorners
+      || (trackAnchor && trackAnchor.corners)
+      || (lastLive && lastLive.corners)
+      || null;
     return {
       status,
       live: status === "live",
       stale: status === "stale",
-      corners: status === "live" ? (smoothCorners || (lastLive && lastLive.corners) || null) : null,
-      heldCorners: (status === "live" || status === "stale")
-        ? (smoothCorners || (lastLive && lastLive.corners) || null)
-        : null
+      trackMode,
+      corners: status === "live" ? held : null,
+      // 撮影直後の補正シード用（成功扱いではないが最後に掴んだ位置）
+      heldCorners: held
     };
   }
 

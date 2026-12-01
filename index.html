@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v89-warp-watchdog";
+const APP_BUILD = "20261201-v90-track-hybrid";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=89", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=90", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2377,9 +2377,9 @@ function startPaperScannerLoop() {
         if (!hint || !state.paperScan || state.paperScan.phase !== "camera") return;
         if (state.paperScan.camError) return;
         // Phase A: 追従枠が主。文言は最小限（詳細ガイドは Phase B）
-        if (snap.status === "live") hint.textContent = "台帳を認識中。そのまま「シャッター」";
-        else if (snap.status === "stale") hint.textContent = "探しています… 紙の四隅が見える位置へ";
-        else hint.textContent = "紙の四隅が見えるように向けてください";
+        if (snap.status === "live") hint.textContent = "台帳を追従中。そのまま「シャッター」";
+        else if (snap.status === "stale") hint.textContent = "台帳をつかみ直しています…";
+        else hint.textContent = "台帳全体が映るように向けてください";
       }
     });
   } catch (e) {
@@ -2484,9 +2484,17 @@ function capturePaperScanFromVideo() {
   }
   const assist = isPaperWarpTrialAllowed() && getPaperScanMode() === "assist";
   if (assist) {
+    // 停止前に追従四隅を退避（撮影後補正の種）
+    let priorCorners = null;
+    try {
+      const snap = window.PaperScanner && window.PaperScanner.getSnapshot && window.PaperScanner.getSnapshot();
+      if (snap && Array.isArray(snap.heldCorners) && snap.heldCorners.length === 4) {
+        priorCorners = snap.heldCorners.map(p => [p[0], p[1]]);
+      }
+    } catch {}
     const dataUrl = captureFullFrameFromVideo(video);
     stopPaperScanCamera();
-    runPaperWarpAssistFromDataUrl(dataUrl);
+    runPaperWarpAssistFromDataUrl(dataUrl, { priorCorners });
     return;
   }
   // 従来: 画面の透過テンプレートと同じ枠だけ切り出す
@@ -2511,7 +2519,7 @@ async function startPaperScanFromFile(file) {
   stopPaperScanCamera();
   const assist = isPaperWarpTrialAllowed() && getPaperScanMode() === "assist";
   if (assist) {
-    await runPaperWarpAssistFromDataUrl(dataUrl);
+    await runPaperWarpAssistFromDataUrl(dataUrl, null);
     return;
   }
   let alignedUrl = dataUrl;
@@ -2595,7 +2603,7 @@ function showPaperWarpPreview(dataUrl, result) {
  * 撮影画像全体から紙を検出→台形補正。
  * OpenCV待ちで永久停止しない（native優先・短タイムアウト・キャンセル可）。
  */
-async function runPaperWarpAssistFromDataUrl(dataUrl) {
+async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
   stopPaperScannerLoop();
   const jobId = ++_paperWarpJobId;
   state.paperScan = {
@@ -2629,6 +2637,10 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
     watchdog = setTimeout(() => resolve({ __watchdog: true }), PAPER_WARP_WATCHDOG_MS);
   });
 
+  const priorCorners = (opts && Array.isArray(opts.priorCorners) && opts.priorCorners.length === 4)
+    ? opts.priorCorners
+    : null;
+
   const runDetect = async (useOpenCv, label) => {
     if (!stillActive()) return { __aborted: true };
     setPaperWarpStatus(label, jobId);
@@ -2638,7 +2650,7 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
       const stage = (msg && msg.message) || "opencv";
       setPaperWarpStatus(
         useOpenCv
-          ? `補正部品を準備中（最大約10秒・過ぎたら軽量検出）${stage}${sec !== "" ? ` ${sec}秒` : ""}…`
+          ? `強化検出を短時間試しています… ${stage}${sec !== "" ? ` ${sec}秒` : ""}`
           : "軽量検出で補正しています…",
         jobId
       );
@@ -2651,7 +2663,8 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
         outMaxEdge: 1600,
         useOpenCv: !!useOpenCv,
         openCvInitMs: 10000,
-        openCvDetectMs: 6000
+        openCvDetectMs: 6000,
+        priorCorners: priorCorners || undefined
       });
       return result;
     } finally {

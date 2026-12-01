@@ -69,15 +69,26 @@
   }
 
   /** 明るい紙領域の最大連結成分から四隅を取る（A1・高速） */
-  function findPaperQuadsFromBrightBlob(gray, w, h) {
+  function findPaperQuadsFromBrightBlob(gray, w, h, opts) {
     let sum = 0;
     for (let i = 0; i < gray.length; i++) sum += gray[i];
     const mean = sum / Math.max(1, gray.length);
-    const thresholds = [
-      Math.min(230, Math.max(150, mean + 20)),
-      Math.min(235, Math.max(140, mean + 10)),
-      Math.min(240, Math.max(130, mean))
-    ];
+    const loose = !!(opts && opts.loose);
+    // loose: 露出変動で紙の明るさが変わっても拾えるよう閾値を広げる
+    const thresholds = loose
+      ? [
+          Math.min(245, Math.max(120, mean + 35)),
+          Math.min(240, Math.max(120, mean + 20)),
+          Math.min(235, Math.max(115, mean + 10)),
+          Math.min(230, Math.max(110, mean)),
+          Math.min(225, Math.max(100, mean - 10))
+        ]
+      : [
+          Math.min(230, Math.max(150, mean + 20)),
+          Math.min(235, Math.max(140, mean + 10)),
+          Math.min(240, Math.max(130, mean))
+        ];
+    const minBlobArea = loose ? w * h * 0.05 : w * h * 0.08;
     const quads = [];
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
@@ -158,7 +169,7 @@
             }
             if (edge) border.push([cx, cy]);
           }
-          if (area > bestArea && area > w * h * 0.08) {
+          if (area > bestArea && area > minBlobArea) {
             bestArea = area;
             bestPts = { border, minX, maxX, minY, maxY, area };
           }
@@ -260,16 +271,17 @@
     return { aspect: ww / Math.max(hh, 1), width: ww, height: hh };
   }
 
-  function scoreQuad(pts, frameW, frameH, targetAspect) {
+  function scoreQuad(pts, frameW, frameH, targetAspect, mode) {
+    const loose = mode === "track";
     if (!isConvexQuad(pts)) return { score: 0, reason: "not_convex" };
     const area = polygonArea(pts);
     const frameArea = frameW * frameH;
     const areaRatio = area / frameArea;
-    if (areaRatio < 0.12) return { score: 0, reason: "too_small" };
-    if (areaRatio > 0.98) return { score: 0, reason: "too_large" };
+    if (areaRatio < (loose ? 0.06 : 0.12)) return { score: 0, reason: "too_small" };
+    if (areaRatio > (loose ? 0.995 : 0.98)) return { score: 0, reason: "too_large" };
     const { aspect } = quadAspect(pts);
     const aspectErr = Math.abs(aspect - targetAspect) / targetAspect;
-    if (aspectErr > 0.45) return { score: 0, reason: "bad_aspect" };
+    if (aspectErr > (loose ? 0.58 : 0.45)) return { score: 0, reason: "bad_aspect" };
     // 端に張り付きすぎ（欠け疑い）
     const margin = Math.min(frameW, frameH) * 0.008;
     let edgeTouch = 0;
@@ -490,7 +502,8 @@
       case "no_quad":
         return "紙を自動で特定できませんでした。四隅が見える位置から、もう一度撮ってください。";
       case "opencv_load_failed":
-        return "補正部品（OpenCV）を読み込めませんでした。端末側の補正で続行します。紙の四隅が見えるように撮り直してください。";
+        // OpenCVは補助。主メッセージは紙検出失敗として扱う
+        return "紙を自動で特定できませんでした。四隅が入るように撮り直してください。";
       default:
         return "紙を検出できませんでした。四隅が見えるように撮ってください。";
     }
@@ -523,8 +536,8 @@
     return out;
   }
 
-  function collectNativeCandidates(blurred, w, h, methodPrefix) {
-    const quads = findPaperQuadsFromBrightBlob(blurred, w, h);
+  function collectNativeCandidates(blurred, w, h, methodPrefix, opts) {
+    const quads = findPaperQuadsFromBrightBlob(blurred, w, h, opts);
     return quads.map(q => ({ method: methodPrefix || "native-blob", cornersDet: orderCorners(q) }));
   }
 
@@ -614,13 +627,13 @@
     return new ImageData(data, w, h);
   }
 
-  function pickBestCandidate(cands, frameW, frameH, targetAspect) {
+  function pickBestCandidate(cands, frameW, frameH, targetAspect, mode) {
     let best = null;
     const rejectNotes = [];
     for (const c of cands) {
       if (!c || !c.cornersDet || c.cornersDet.length !== 4) continue;
       const ordered = orderCorners(c.cornersDet);
-      const scored = scoreQuad(ordered, frameW, frameH, targetAspect);
+      const scored = scoreQuad(ordered, frameW, frameH, targetAspect, mode);
       if (scored.score <= 0) {
         if (rejectNotes.length < 8) rejectNotes.push(`${c.method}:${scored.reason}`);
         continue;
@@ -685,8 +698,48 @@
     // 机と紙の明暗差が弱い実紙向け（検出用の前処理のみ）
     try {
       const boosted = localContrastGray(blurred, det.w, det.h);
-      allCands.push(...collectNativeCandidates(boosted, det.w, det.h, "native-localcontrast"));
+      allCands.push(...collectNativeCandidates(boosted, det.w, det.h, "native-localcontrast", { loose: true }));
     } catch {}
+    // リアルタイムで掴んでいた四隅を種に（撮影瞬間の露出差に強くする）
+    const prior = opts && Array.isArray(opts.priorCorners) ? opts.priorCorners : null;
+    if (prior && prior.length === 4) {
+      try {
+        const scaled = prior.map(p => [p[0] * det.scale, p[1] * det.scale]);
+        allCands.push({ method: "prior-seed", cornersDet: orderCorners(scaled) });
+        const xs = scaled.map(p => p[0]);
+        const ys = scaled.map(p => p[1]);
+        const pad = Math.max(det.w, det.h) * 0.16;
+        const x0 = Math.max(0, Math.floor(Math.min(...xs) - pad));
+        const y0 = Math.max(0, Math.floor(Math.min(...ys) - pad));
+        const x1 = Math.min(det.w, Math.ceil(Math.max(...xs) + pad));
+        const y1 = Math.min(det.h, Math.ceil(Math.max(...ys) + pad));
+        const rw = Math.max(8, x1 - x0);
+        const rh = Math.max(8, y1 - y0);
+        if (rw * rh < det.w * det.h * 0.92) {
+          const roiGray = new Uint8ClampedArray(rw * rh);
+          for (let y = 0; y < rh; y++) {
+            for (let x = 0; x < rw; x++) {
+              roiGray[y * rw + x] = blurred[(y0 + y) * det.w + (x0 + x)];
+            }
+          }
+          const roiBlur = boxBlurGray(roiGray, rw, rh, 1);
+          const roiCands = collectNativeCandidates(roiBlur, rw, rh, "native-roi", { loose: true });
+          try {
+            const boostedRoi = localContrastGray(roiBlur, rw, rh);
+            roiCands.push(...collectNativeCandidates(boostedRoi, rw, rh, "native-roi-lc", { loose: true }));
+          } catch {}
+          for (const c of roiCands) {
+            if (!c.cornersDet) continue;
+            allCands.push({
+              method: c.method,
+              cornersDet: c.cornersDet.map(p => [p[0] + x0, p[1] + y0])
+            });
+          }
+        }
+      } catch (e) {
+        console.warn("[PaperWarp] priorCorners seed failed", e);
+      }
+    }
 
     let opencvError = "";
     let opencvUsed = false;
@@ -717,17 +770,19 @@
       : (best ? "native" : (opencvUsed ? "opencv+native" : "native"));
 
     if (!best) {
+      // OpenCV失敗を主因にしない（native探索済みでも補助失敗メッセージになっていた）
       return {
         ok: false,
-        reason: opencvError && !opencvUsed ? "opencv_load_failed" : "no_quad",
-        hint: hintForReason(opencvError && !opencvUsed ? "opencv_load_failed" : "no_quad"),
+        reason: "no_quad",
+        hint: hintForReason("no_quad"),
         engine,
         sourceUrl: dataUrl,
         debug: {
           candidateCount: allCands.length,
           rejectNotes,
           detectSize: { w: det.w, h: det.h },
-          opencvError: opencvError || null
+          opencvError: opencvError || null,
+          opencvUsed
         },
         elapsedMs: Math.round(nowMs() - t0)
       };
@@ -831,16 +886,35 @@
     };
   }
 
+  function cornerTravelRatio(a, b, frameW, frameH) {
+    if (!a || !b || a.length !== 4 || b.length !== 4) return 9;
+    const diag = Math.hypot(frameW, frameH) || 1;
+    let sum = 0;
+    for (let i = 0; i < 4; i++) sum += Math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1]);
+    return (sum / 4) / diag;
+  }
+
+  function detectOnBlurred(blurred, w, h, aspect, mode, prefix) {
+    const loose = mode === "track";
+    const allCands = [];
+    allCands.push(...collectNativeCandidates(blurred, w, h, `${prefix}-blob`, { loose }));
+    try {
+      const boosted = localContrastGray(blurred, w, h);
+      allCands.push(...collectNativeCandidates(boosted, w, h, `${prefix}-lc`, { loose: true }));
+    } catch {}
+    return pickBestCandidate(allCands, w, h, aspect, mode);
+  }
+
   /**
    * リアルタイム用の軽量 native 検出（OpenCVなし）。
-   * @param {HTMLVideoElement|HTMLCanvasElement|HTMLImageElement} source
-   * @param {object} [opts]
-   * @returns {{ok:boolean,corners?:number[][],method?:string,areaRatio?:number,aspect?:number,score?:number,frame?:{w:number,h:number},elapsedMs:number,reason?:string}}
+   * opts.mode: "search" | "track"
+   * opts.priorCorners: 直前の四隅（映像座標）→ ROI追跡に使う
    */
   function detectNativeFrame(source, opts) {
     const t0 = nowMs();
     const aspect = Number(opts && opts.aspect) || DEFAULT_ASPECT;
-    const maxEdge = Math.max(160, Number(opts && opts.maxEdge) || 480);
+    const mode = (opts && opts.mode) === "track" ? "track" : "search";
+    const maxEdge = Math.max(160, Number(opts && opts.maxEdge) || (mode === "track" ? 420 : 480));
     let sw = 0;
     let sh = 0;
     if (source && source.videoWidth) {
@@ -854,7 +928,7 @@
       sh = source.height;
     }
     if (!sw || !sh) {
-      return { ok: false, reason: "no_frame", elapsedMs: Math.round(nowMs() - t0) };
+      return { ok: false, reason: "no_frame", elapsedMs: Math.round(nowMs() - t0), mode };
     }
     const scale = Math.min(1, maxEdge / Math.max(sw, sh));
     const w = Math.max(32, Math.round(sw * scale));
@@ -866,7 +940,7 @@
     try {
       ctx.drawImage(source, 0, 0, w, h);
     } catch (e) {
-      return { ok: false, reason: "draw_failed", elapsedMs: Math.round(nowMs() - t0) };
+      return { ok: false, reason: "draw_failed", elapsedMs: Math.round(nowMs() - t0), mode };
     }
     const id = ctx.getImageData(0, 0, w, h);
     const gray = new Uint8ClampedArray(w * h);
@@ -874,32 +948,80 @@
       gray[p] = (id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114) | 0;
     }
     const blurred = boxBlurGray(gray, w, h, 1);
-    const allCands = [];
-    allCands.push(...collectNativeCandidates(blurred, w, h, "native-blob"));
-    try {
-      const boosted = localContrastGray(blurred, w, h);
-      allCands.push(...collectNativeCandidates(boosted, w, h, "native-localcontrast"));
-    } catch {}
-    const { best } = pickBestCandidate(allCands, w, h, aspect);
+    const inv = 1 / scale;
+    const prior = opts && Array.isArray(opts.priorCorners) ? opts.priorCorners : null;
+    let best = null;
+    let usedMethodPrefix = "native-search";
+
+    // 追跡: 直前四隅まわりの ROI だけで再検出（AE変化に強く、速い）
+    if (mode === "track" && prior && prior.length === 4) {
+      const scaledPrior = prior.map(p => [p[0] * scale, p[1] * scale]);
+      const xs = scaledPrior.map(p => p[0]);
+      const ys = scaledPrior.map(p => p[1]);
+      const pad = Math.max(w, h) * 0.2;
+      const x0 = Math.max(0, Math.floor(Math.min(...xs) - pad));
+      const y0 = Math.max(0, Math.floor(Math.min(...ys) - pad));
+      const x1 = Math.min(w, Math.ceil(Math.max(...xs) + pad));
+      const y1 = Math.min(h, Math.ceil(Math.max(...ys) + pad));
+      const rw = Math.max(8, x1 - x0);
+      const rh = Math.max(8, y1 - y0);
+      const roiGray = new Uint8ClampedArray(rw * rh);
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) roiGray[y * rw + x] = blurred[(y0 + y) * w + (x0 + x)];
+      }
+      const roiBlur = boxBlurGray(roiGray, rw, rh, 1);
+      const roiPick = detectOnBlurred(roiBlur, rw, rh, aspect, "track", "native-track");
+      if (roiPick.best) {
+        const mapped = {
+          ...roiPick.best,
+          cornersDet: roiPick.best.cornersDet.map(p => [p[0] + x0, p[1] + y0]),
+          method: roiPick.best.method || "native-track"
+        };
+        const fullCorners = mapped.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+        if (cornerTravelRatio(prior, fullCorners, sw, sh) <= 0.28) {
+          best = mapped;
+          usedMethodPrefix = "native-track";
+        }
+      }
+      // 追跡失敗時は直前位置を種として全画面も見る
+      if (!best) {
+        const fullPick = detectOnBlurred(blurred, w, h, aspect, "track", "native-reacq");
+        if (fullPick.best) {
+          const fullCorners = fullPick.best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+          if (cornerTravelRatio(prior, fullCorners, sw, sh) <= 0.4) {
+            best = fullPick.best;
+            usedMethodPrefix = "native-reacq";
+          }
+        }
+      }
+    }
+
+    if (!best) {
+      const fullPick = detectOnBlurred(blurred, w, h, aspect, "search", "native-search");
+      best = fullPick.best;
+      usedMethodPrefix = "native-search";
+    }
+
     if (!best) {
       return {
         ok: false,
         reason: "no_quad",
         frame: { w: sw, h: sh },
-        elapsedMs: Math.round(nowMs() - t0)
+        elapsedMs: Math.round(nowMs() - t0),
+        mode
       };
     }
-    const inv = 1 / scale;
     const corners = best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
     return {
       ok: true,
       corners,
-      method: best.method,
+      method: best.method || usedMethodPrefix,
       areaRatio: best.areaRatio,
       aspect: best.aspect,
       score: best.score,
       frame: { w: sw, h: sh },
-      elapsedMs: Math.round(nowMs() - t0)
+      elapsedMs: Math.round(nowMs() - t0),
+      mode: usedMethodPrefix.indexOf("track") >= 0 ? "track" : "search"
     };
   }
 
