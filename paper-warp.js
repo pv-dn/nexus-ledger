@@ -512,25 +512,28 @@
     const area = polygonArea(pts);
     const frameArea = frameW * frameH;
     const areaRatio = area / frameArea;
-    // 手持ちで紙が小さめでも四隅が入れば拾う（誤検出は aspect・構造ゲート側で抑える）
-    if (areaRatio < (loose ? 0.05 : 0.09)) return { score: 0, reason: "too_small" };
-    if (areaRatio > (loose ? 0.995 : 0.98)) return { score: 0, reason: "too_large" };
+    // 小さすぎのみ却下。画面いっぱい（近距離）は OCR に有利なので許可する
+    if (areaRatio < (loose ? 0.04 : 0.07)) return { score: 0, reason: "too_small" };
+    // 旧: >0.98 で too_large → 近づくと枠が消えて遠ざかざるを得なかった
+    if (areaRatio > 0.9995) return { score: 0, reason: "too_large" };
     const { aspect } = quadAspect(pts);
     const aspectErr = Math.abs(aspect - targetAspect) / targetAspect;
-    if (aspectErr > (loose ? 0.58 : 0.45)) return { score: 0, reason: "bad_aspect" };
-    // 端に張り付きすぎ（欠け疑い）
-    const margin = Math.min(frameW, frameH) * 0.008;
+    if (aspectErr > (loose ? 0.62 : 0.50)) return { score: 0, reason: "bad_aspect" };
+    // 端接触: 小さい紙が端に張り付くのは欠け疑い。大きい紙が端に触れるのは近接撮影で正常
+    const margin = Math.min(frameW, frameH) * 0.006;
     let edgeTouch = 0;
     for (const p of pts) {
       if (p[0] <= margin || p[1] <= margin || p[0] >= frameW - 1 - margin || p[1] >= frameH - 1 - margin) edgeTouch += 1;
     }
-    if (edgeTouch >= 4) return { score: 0, reason: "clipped" };
+    if (edgeTouch >= 3 && areaRatio < 0.55) return { score: 0, reason: "clipped" };
 
     let score = 30;
-    score += Math.min(30, areaRatio * 45);
+    // 近いほど画素が稼げるので面積を加点（カメラが紙に寄る方針）
+    score += Math.min(45, areaRatio * 55);
     // 台帳票の縦横比に近いものを強く優先（机・下敷き誤検出の抑制）
     score += Math.max(0, 40 - aspectErr * 90);
-    score -= edgeTouch * 8;
+    if (areaRatio < 0.55) score -= edgeTouch * 8;
+    else score -= edgeTouch * 2;
     return { score, reason: "ok", areaRatio, aspect, aspectErr };
   }
 

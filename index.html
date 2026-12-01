@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v95-ocr-raw";
+const APP_BUILD = "20261201-v96-near-hires";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=95", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=96", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -1760,18 +1760,32 @@ function parseOcrDigits(text) {
   if (!Number.isFinite(n)) return { qty: "", raw };
   return { qty: String(n), raw };
 }
-/** 撮影画像をOCR用に軽くする（タブレットのメモリ不足対策） */
+/**
+ * OCR用に長辺を抑える。
+ * 客先など軽い用途は 1280、品名・点数は画素を残すため高め（検出用の縮小とは分離）。
+ */
 async function shrinkDataUrlForOcr(dataUrl, maxEdge = 1280) {
   const img = await loadImageFromUrl(dataUrl);
   const edge = Math.max(img.width, img.height) || 1;
   const scale = edge > maxEdge ? maxEdge / edge : 1;
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
+  if (scale >= 0.999) {
+    return { dataUrl, width: img.width, height: img.height, maxEdge, scaled: false };
+  }
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
   c.getContext("2d").drawImage(img, 0, 0, w, h);
-  return c.toDataURL("image/jpeg", 0.82);
+  return {
+    dataUrl: c.toDataURL("image/jpeg", 0.9),
+    width: w,
+    height: h,
+    maxEdge,
+    scaled: true,
+    sourceW: img.width,
+    sourceH: img.height
+  };
 }
 /** 紙の客先名とマスタ照合用（スペース・記号・株式会社などを揃える） */
 function normalizeCustomerMatchKey(s) {
@@ -2100,7 +2114,8 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress, opts = {}) {
     // テンプレ合わせ済み画像: ブランク票の座標だけで読む（速い・正確）
     if (aligned) {
       if (onProgress) onProgress(0.1);
-      const url = await shrinkDataUrlForOcr(dataUrl, 1600);
+      const slim = await shrinkDataUrlForOcr(dataUrl, 1600);
+      const url = slim.dataUrl;
       const img = await loadImageFromUrl(url);
       const bounds = { x: 0, y: 0, w: img.width, h: img.height };
       const g = PAPER_FORM.group;
@@ -2132,7 +2147,8 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress, opts = {}) {
     for (let ri = 0; ri < rotations.length; ri++) {
       const rot = rotations[ri];
       if (onProgress) onProgress(ri / rotations.length);
-      const url = await shrinkDataUrlForOcr(rot ? await rotateDataUrl(dataUrl, rot) : dataUrl, 1600);
+      const slim = await shrinkDataUrlForOcr(rot ? await rotateDataUrl(dataUrl, rot) : dataUrl, 1600);
+      const url = slim.dataUrl;
       const img = await loadImageFromUrl(url);
       const bounds = findPaperContentBounds(img);
       const g = PAPER_FORM.group;
@@ -2195,8 +2211,10 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   } catch (e) {
     throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
   }
-  const slimUrl = await shrinkDataUrlForOcr(dataUrl);
-  const img = await loadImageFromUrl(slimUrl);
+  // 検出用縮小とは分離。点数の手書きを残すため長辺 2200 まで許可
+  const srcImg = await loadImageFromUrl(dataUrl);
+  const slim = await shrinkDataUrlForOcr(dataUrl, 2200);
+  const img = await loadImageFromUrl(slim.dataUrl);
   const w = img.width;
   const h = img.height;
   const full = document.createElement("canvas");
@@ -2204,6 +2222,10 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   full.height = h;
   const fctx = full.getContext("2d");
   fctx.drawImage(img, 0, 0, w, h);
+  const imageSizes = {
+    warpedSource: { w: srcImg.width, h: srcImg.height },
+    ocrInput: { w, h, maxEdge: slim.maxEdge, scaled: !!slim.scaled }
+  };
 
   const bodyTop = Math.round(h * PAPER_FORM.bodyTop);
   const rowH = Math.max(8, h * PAPER_FORM.itemRowH);
@@ -2213,7 +2235,8 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   const tensuW = Math.max(28, Math.round(w * PAPER_FORM.tensuW));
   const maxRows = PAPER_FORM.itemRows;
 
-  const cropCell = (sx, sy, sw, sh, zoom = 3) => {
+  /** @param {"name"|"qty"} kind */
+  const cropCell = (sx, sy, sw, sh, zoom = 3, kind = "name") => {
     const cell = document.createElement("canvas");
     cell.width = Math.max(1, Math.round(sw * zoom));
     cell.height = Math.max(1, Math.round(sh * zoom));
@@ -2224,9 +2247,21 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
     cctx.drawImage(full, sx, sy, sw, sh, 0, 0, cell.width, cell.height);
     const idata = cctx.getImageData(0, 0, cell.width, cell.height);
     const d = idata.data;
+    // 点数は薄い手書きを残すため閾値を上げる（暗くなりすぎない）
+    // 簡易パーセンタイル: 暗め画素を拾いつつ背景を落とす
+    let thr = kind === "qty" ? 185 : 160;
+    if (kind === "qty") {
+      const samples = [];
+      for (let p = 0; p < d.length; p += 32) {
+        samples.push(d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11);
+      }
+      samples.sort((a, b) => a - b);
+      const p35 = samples[Math.floor(samples.length * 0.35)] || 160;
+      thr = Math.max(150, Math.min(200, p35 + 28));
+    }
     for (let p = 0; p < d.length; p += 4) {
       const g = d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11;
-      const v = g < 160 ? 0 : 255;
+      const v = g < thr ? 0 : 255;
       d[p] = d[p + 1] = d[p + 2] = v;
     }
     cctx.putImageData(idata, 0, 0);
@@ -2261,7 +2296,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
       const hh = Math.max(12, Math.round(rowH * 0.82));
       const padY = Math.round(rowH * 0.09);
       try { await worker.setParameters({ tessedit_char_whitelist: "", classify_bln_numeric_mode: "0", tessedit_pageseg_mode: "7" }); } catch {}
-      const nameCell = cropCell(nameX, y + padY, nameW, hh, 2.5);
+      const nameCell = cropCell(nameX, y + padY, nameW, hh, 2.8, "name");
       const nameRes = await worker.recognize(nameCell);
       const paperName = cleanPaperItemOcrText(nameRes && nameRes.data && nameRes.data.text);
       try {
@@ -2271,7 +2306,10 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
           tessedit_pageseg_mode: "7"
         });
       } catch {}
-      const qtyCell = cropCell(tensuX, y + padY, tensuW, hh, 3);
+      // 点数列は左右の罫線を少し避け、拡大して数字OCRへ
+      const qx = tensuX + Math.round(tensuW * 0.08);
+      const qw = Math.max(24, Math.round(tensuW * 0.72));
+      const qtyCell = cropCell(qx, y + padY, qw, hh, 4.5, "qty");
       const qtyRes = await worker.recognize(qtyCell);
       const parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
       if (!paperName && !parsed.qty) {
@@ -2350,6 +2388,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
       nameHits,
       paperRowCount: paperRows.length,
       paperQtyHits: paperRows.filter(r => r.qty).length,
+      imageSizes,
       unmatchedPaper: unmatchedPaper.map(r => ({ paperName: r.paperName, qty: r.qty, raw: r.raw, row: r.row })),
       paperRows: paperRows.map(r => ({
         row: r.row,
@@ -2430,6 +2469,7 @@ async function startPaperScanCamera() {
   // 読み取り部品を先に取りにいく（初回はネットが必要）
   ensureTesseract().catch(() => {});
   const tries = [
+    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1440 } } },
     { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } },
     { audio: false, video: { facingMode: "environment" } },
     { audio: false, video: true }
@@ -2501,8 +2541,18 @@ function capturePaperScanFromVideo() {
       }
     } catch {}
     const dataUrl = captureFullFrameFromVideo(video);
+    const captureMeta = {
+      videoW: video.videoWidth,
+      videoH: video.videoHeight,
+      areaHint: (() => {
+        try {
+          const snap = window.PaperScanner && window.PaperScanner.getSnapshot && window.PaperScanner.getSnapshot();
+          return snap && snap.meta && snap.meta.areaRatio != null ? snap.meta.areaRatio : null;
+        } catch { return null; }
+      })()
+    };
     stopPaperScanCamera();
-    runPaperWarpAssistFromDataUrl(dataUrl, { priorCorners });
+    runPaperWarpAssistFromDataUrl(dataUrl, { priorCorners, captureMeta });
     return;
   }
   // 従来: 画面の透過テンプレートと同じ枠だけ切り出す
@@ -2574,6 +2624,7 @@ function cancelPaperWarpJob(reason) {
 }
 
 function showPaperWarpFail(dataUrl, result) {
+  const captureMeta = state.paperScan && state.paperScan.captureMeta;
   state.paperScan = {
     phase: "warpFail",
     busy: false,
@@ -2586,23 +2637,28 @@ function showPaperWarpFail(dataUrl, result) {
     corners: (result && result.corners) || null,
     elapsedMs: result && result.elapsedMs,
     engine: (result && result.engine) || "",
-    method: (result && (result.method || (result.meta && result.meta.method))) || ""
+    method: (result && (result.method || (result.meta && result.meta.method))) || "",
+    captureMeta: captureMeta || null
   };
   render();
 }
 
 function showPaperWarpPreview(dataUrl, result) {
+  const captureMeta = state.paperScan && state.paperScan.captureMeta;
+  const warpMeta = result.meta || null;
+  if (warpMeta && captureMeta) warpMeta.captureMeta = captureMeta;
   state.paperScan = {
     phase: "warpPreview",
     busy: false,
     imageUrl: result.sourceUrl || dataUrl,
     annotatedUrl: result.annotatedUrl || "",
     warpedUrl: result.dataUrl,
-    warpMeta: result.meta || null,
+    warpMeta,
     corners: result.corners || null,
     elapsedMs: result.elapsedMs,
     engine: result.engine || "native",
-    method: result.method || (result.meta && result.meta.method) || ""
+    method: result.method || (result.meta && result.meta.method) || "",
+    captureMeta: captureMeta || null
   };
   render();
 }
@@ -2619,6 +2675,7 @@ function paperScanPreviewUrl(ps) {
 async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
   stopPaperScannerLoop();
   const jobId = ++_paperWarpJobId;
+  const captureMeta = (opts && opts.captureMeta) || null;
   state.paperScan = {
     phase: "warping",
     busy: true,
@@ -2627,6 +2684,7 @@ async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
     camError: "",
     rows: [],
     warpJobId: jobId,
+    captureMeta,
     ocrStatus: "撮影ループを停止し、補正を開始します…"
   };
   render();
@@ -2680,7 +2738,7 @@ async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
           itemRowH: PAPER_FORM.itemRowH
         },
         detectMaxEdge: useOpenCv ? 960 : 720,
-        outMaxEdge: 1600,
+        outMaxEdge: 2200,
         useOpenCv: !!useOpenCv,
         openCvInitMs: 10000,
         openCvDetectMs: 6000,
@@ -2786,6 +2844,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
   const skipCustomerOcr = !!opts.skipCustomerOcr;
   const aligned = !!opts.aligned;
   stopPaperScanCamera();
+  const prevCaptureMeta = (opts && opts.captureMeta) || (state.paperScan && state.paperScan.captureMeta) || null;
+  const prevWarpMeta = (opts && opts.warpMeta) || (state.paperScan && state.paperScan.warpMeta) || null;
   state.paperScan = {
     phase: "ocr",
     busy: true,
@@ -2795,6 +2855,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     rows: [],
     detectedCustomer: "",
     detectedGroup: "",
+    captureMeta: prevCaptureMeta,
+    warpMeta: prevWarpMeta,
     ocrStatus: skipCustomerOcr ? "点数を読み取り中…" : "客先名を読み取り中…"
   };
   render();
@@ -2870,6 +2932,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     }
 
     const names = state.items.map(it => it.name);
+    const captureMetaKeep = state.paperScan && state.paperScan.captureMeta;
+    const warpMetaKeep = state.paperScan && state.paperScan.warpMeta;
     state.paperScan = {
       phase: "ocr",
       busy: true,
@@ -2879,6 +2943,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       rows: names.map(name => ({ name, qty: "", raw: "" })),
       detectedCustomer: detected,
       detectedGroup,
+      captureMeta: captureMetaKeep || null,
+      warpMeta: warpMetaKeep || null,
       ocrStatus: "品名と点数を読み取り中…"
     };
     render();
@@ -2887,6 +2953,10 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     });
     const rows = tensu.rows || tensu;
     const tensuMeta = tensu.meta || {};
+    if (captureMetaKeep) tensuMeta.captureMeta = captureMetaKeep;
+    if (warpMetaKeep) {
+      tensuMeta.warpOut = { w: warpMetaKeep.outW, h: warpMetaKeep.outH, method: warpMetaKeep.method };
+    }
     state.paperScan = {
       phase: "review",
       busy: false,
@@ -2896,7 +2966,9 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       rows,
       tensuMeta,
       detectedCustomer: detected,
-      detectedGroup
+      detectedGroup,
+      captureMeta: captureMetaKeep || null,
+      warpMeta: warpMetaKeep || null
     };
     render();
     if (tensuMeta.orderFallback) {
@@ -3009,8 +3081,8 @@ function renderPaperScanModal() {
     const assist = trialOk && mode === "assist";
     const custHint = assist
       ? (state.customer
-        ? `客先「${esc(state.customer)}」の台帳へ。四隅が画面に入ればOKです（枠へ厳密に合わせなくて大丈夫）。オレンジ枠は検出の目安です。`
-        : "台帳の四隅が画面に入ればOKです。オレンジ枠は検出の目安で、厳密な位置合わせは不要です。傾きはあとで補正します。")
+        ? `客先「${esc(state.customer)}」の台帳へ。近づいて大きく写してOK（四隅が見えれば検出します）。オレンジ枠は目安で、枠に人側が合わせる必要はありません。`
+        : "台帳へ近づいて大きく写してください。四隅が見えればOK。オレンジ枠はカメラが紙を追う目安です（人が枠に合わせなくて大丈夫）。")
       : (state.customer
         ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
         : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
@@ -3035,7 +3107,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "四隅が見えたらシャッターOK（枠の色が薄くても撮影できます）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "近いほど文字が読みやすいです。四隅が見えたらシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -3204,6 +3276,15 @@ function renderPaperScanModal() {
       ? `紙の品名を照合。マスタに無い行 ${unmatched.length} 件${unmatched[0] && unmatched[0].paperName ? `（例: ${esc(unmatched[0].paperName)}）` : ""}。`
       : "紙の品名をマスタに照合して点数を載せました。");
   const rawSummary = `OCR生: ${paperRaw.length} 行 ／ 点数あり ${paperQtyHits} 件（マスタ不一致とは別）`;
+  const cap = ps.captureMeta || meta.captureMeta || {};
+  const sz = meta.imageSizes || {};
+  const warpOut = meta.warpOut || (ps.warpMeta ? { w: ps.warpMeta.outW, h: ps.warpMeta.outH } : null);
+  const sizeLine = [
+    cap.videoW ? `カメラ ${cap.videoW}×${cap.videoH}` : "",
+    warpOut && warpOut.w ? `補正 ${warpOut.w}×${warpOut.h}` : "",
+    sz.ocrInput ? `OCR入力 ${sz.ocrInput.w}×${sz.ocrInput.h}` : "",
+    cap.areaHint != null ? `検出面積比 ${Math.round(Number(cap.areaHint) * 100)}%` : ""
+  ].filter(Boolean).join(" ／ ");
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳の点数読み取り">
@@ -3211,6 +3292,7 @@ function renderPaperScanModal() {
         <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">
           ${detectedLine}${matchLine}結果は必ず確認してから反映。
         </p>
+        ${sizeLine ? `<div style="font-size:11px;color:#5a7a90;margin:-4px 0 10px;line-height:1.4">${esc(sizeLine)}</div>` : ""}
         <div style="margin:0 0 12px;padding:10px 12px;border:1px solid #b3d4fc;border-radius:10px;background:#f3f8ff">
           <div style="font-size:13px;font-weight:800;color:#1565c0;margin-bottom:4px">① 紙から読んだ内容（照合前）</div>
           <div style="font-size:11px;color:#5a7a90;margin-bottom:8px;line-height:1.45">${esc(rawSummary)}。ここが空ならOCR側、ここは数字ありで下のマスタ欄が空なら照合の問題です。</div>

@@ -465,6 +465,7 @@
     const held = smoothCorners
       || (trackAnchor && trackAnchor.corners)
       || (lastLive && lastLive.corners)
+      || ghostCorners
       || null;
     return {
       status,
@@ -473,7 +474,8 @@
       trackMode,
       corners: status === "live" ? held : null,
       // 撮影直後の補正シード用（成功扱いではないが最後に掴んだ位置）
-      heldCorners: held
+      heldCorners: held,
+      meta: (lastLive && lastLive.meta) || null
     };
   }
 

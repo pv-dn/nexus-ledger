@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v95";
+const CACHE_NAME = "nexus-ledger-v96";
 const SHELL = [
   "./index.html",
   "./guide.html",
