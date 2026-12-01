@@ -425,7 +425,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v80";
+const APP_BUILD = "20261201-v81";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -1602,6 +1602,8 @@ const PAPER_FORM = {
   bodyTop: 0.102,
   itemRows: 20,
   itemRowH: 0.0449,
+  itemNameX: 0.00,
+  itemNameW: 0.296,
   tensuX: 0.296,
   tensuW: 0.181
 };
@@ -1658,7 +1660,7 @@ async function cropDataUrlToPaperGuide(dataUrl) {
   return c.toDataURL("image/jpeg", 0.92);
 }
 
-/** 手書き台帳（点数列）OCR用。客先の品目順＝紙の行順が前提 */
+/** 手書き台帳OCR用。品名列を読んでマスタ品目に照合し、点数を載せる */
 let _tesseractLoading = null;
 async function ensureTesseract() {
   if (window.Tesseract) return window.Tesseract;
@@ -2092,7 +2094,30 @@ async function ocrPaperCustomerNameFromDataUrl(dataUrl, onProgress) {
   const h = await ocrPaperHeaderFromDataUrl(dataUrl, onProgress);
   return h.customerText || "";
 }
-/** 紙レイアウト想定: 品名|点数|洗い|仕上げ|包装。点数は2列目 */
+function cleanPaperItemOcrText(s) {
+  return String(s || "")
+    .normalize("NFKC")
+    .replace(/品名|点数|洗い|仕上げ|包装/g, "")
+    .replace(/[|lI！!・\-_]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function scoreItemNameMatch(ocrText, itemName) {
+  const a = normalizeItemName(ocrText);
+  const b = normalizeItemName(itemName);
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (a.includes(b) || b.includes(a)) return 94;
+  const lev = levenshteinRatio(a, b);
+  const lcs = longestCommonSubstringLen(a, b) / Math.max(b.length, 1);
+  let bi = 0;
+  for (let i = 0; i < a.length && bi < b.length; i++) {
+    if (a[i] === b[bi]) bi += 1;
+  }
+  const seq = bi / b.length;
+  return Math.min(100, Math.round(Math.max(lev * 100, lcs * 100, seq * 100)));
+}
+/** 紙レイアウト想定: 品名|点数|洗い|仕上げ|包装。品名を読んでマスタに照合 */
 async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   let Tesseract;
   try {
@@ -2110,65 +2135,152 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   const fctx = full.getContext("2d");
   fctx.drawImage(img, 0, 0, w, h);
 
-  const n = Math.min(itemNames.length, PAPER_FORM.itemRows);
-  // ブランク票テンプレ基準（品目行は固定高さ）
   const bodyTop = Math.round(h * PAPER_FORM.bodyTop);
   const rowH = Math.max(8, h * PAPER_FORM.itemRowH);
+  const nameX = Math.round(w * PAPER_FORM.itemNameX);
+  const nameW = Math.max(40, Math.round(w * PAPER_FORM.itemNameW));
   const tensuX = Math.round(w * PAPER_FORM.tensuX);
   const tensuW = Math.max(28, Math.round(w * PAPER_FORM.tensuW));
+  const maxRows = PAPER_FORM.itemRows;
+
+  const cropCell = (sx, sy, sw, sh, zoom = 3) => {
+    const cell = document.createElement("canvas");
+    cell.width = Math.max(1, Math.round(sw * zoom));
+    cell.height = Math.max(1, Math.round(sh * zoom));
+    const cctx = cell.getContext("2d");
+    cctx.imageSmoothingEnabled = false;
+    cctx.fillStyle = "#fff";
+    cctx.fillRect(0, 0, cell.width, cell.height);
+    cctx.drawImage(full, sx, sy, sw, sh, 0, 0, cell.width, cell.height);
+    const idata = cctx.getImageData(0, 0, cell.width, cell.height);
+    const d = idata.data;
+    for (let p = 0; p < d.length; p += 4) {
+      const g = d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11;
+      const v = g < 160 ? 0 : 255;
+      d[p] = d[p + 1] = d[p + 2] = v;
+    }
+    cctx.putImageData(idata, 0, 0);
+    return cell;
+  };
 
   let worker;
   try {
-    worker = await Tesseract.createWorker("eng", 1, {
+    worker = await Tesseract.createWorker("jpn+eng", 1, {
       logger: m => {
-        if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+        if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.98, m.progress || 0));
       }
     });
   } catch (e) {
-    throw new Error("読み取りの準備に失敗しました。ネット接続を確認して再試行してください");
+    try {
+      worker = await Tesseract.createWorker("eng", 1, {
+        logger: m => {
+          if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.98, m.progress || 0));
+        }
+      });
+    } catch (e2) {
+      throw new Error("読み取りの準備に失敗しました。ネット接続を確認して再試行してください");
+    }
   }
-  await worker.setParameters({
-    tessedit_char_whitelist: "0123456789",
-    classify_bln_numeric_mode: "1"
-  });
 
-  const rows = [];
+  const paperRows = [];
+  let emptyStreak = 0;
   try {
-    for (let i = 0; i < n; i++) {
-      if (onProgress) onProgress(i / n);
+    for (let i = 0; i < maxRows; i++) {
+      if (onProgress) onProgress(i / maxRows);
       const y = Math.round(bodyTop + i * rowH);
       const hh = Math.max(12, Math.round(rowH * 0.82));
       const padY = Math.round(rowH * 0.09);
-      const cell = document.createElement("canvas");
-      // OCRしやすいよう拡大
-      const zoom = 3;
-      cell.width = tensuW * zoom;
-      cell.height = hh * zoom;
-      const cctx = cell.getContext("2d");
-      cctx.imageSmoothingEnabled = false;
-      cctx.fillStyle = "#fff";
-      cctx.fillRect(0, 0, cell.width, cell.height);
-      cctx.drawImage(full, tensuX, y + padY, tensuW, hh, 0, 0, cell.width, cell.height);
-      // 簡易二値化
-      const idata = cctx.getImageData(0, 0, cell.width, cell.height);
-      const d = idata.data;
-      for (let p = 0; p < d.length; p += 4) {
-        const g = d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11;
-        const v = g < 160 ? 0 : 255;
-        d[p] = d[p + 1] = d[p + 2] = v;
+      try { await worker.setParameters({ tessedit_char_whitelist: "", classify_bln_numeric_mode: "0", tessedit_pageseg_mode: "7" }); } catch {}
+      const nameCell = cropCell(nameX, y + padY, nameW, hh, 2.5);
+      const nameRes = await worker.recognize(nameCell);
+      const paperName = cleanPaperItemOcrText(nameRes && nameRes.data && nameRes.data.text);
+      try {
+        await worker.setParameters({
+          tessedit_char_whitelist: "0123456789",
+          classify_bln_numeric_mode: "1",
+          tessedit_pageseg_mode: "7"
+        });
+      } catch {}
+      const qtyCell = cropCell(tensuX, y + padY, tensuW, hh, 3);
+      const qtyRes = await worker.recognize(qtyCell);
+      const parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
+      if (!paperName && !parsed.qty) {
+        emptyStreak += 1;
+        if (emptyStreak >= 2 && i >= 3) break;
+        continue;
       }
-      cctx.putImageData(idata, 0, 0);
-      const { data } = await worker.recognize(cell);
-      const parsed = parseOcrDigits(data && data.text);
-      rows.push({ name: itemNames[i], qty: parsed.qty, raw: parsed.raw });
-    }
-    for (let i = n; i < itemNames.length; i++) {
-      rows.push({ name: itemNames[i], qty: "", raw: "" });
+      emptyStreak = 0;
+      paperRows.push({ paperName, qty: parsed.qty, raw: parsed.raw, row: i });
     }
   } finally {
     try { await worker.terminate(); } catch {}
   }
-  return rows;
+
+  const qtyByMaster = Object.fromEntries(itemNames.map(name => [name, { qty: "", raw: "", paperName: "", matchScore: 0 }]));
+  const used = new Set();
+  const unmatchedPaper = [];
+  let nameHits = 0;
+
+  for (const pr of paperRows) {
+    if (!pr.paperName) {
+      unmatchedPaper.push(pr);
+      continue;
+    }
+    let best = null;
+    let bestScore = 0;
+    for (const name of itemNames) {
+      if (used.has(name)) continue;
+      const score = scoreItemNameMatch(pr.paperName, name);
+      if (score > bestScore) {
+        bestScore = score;
+        best = name;
+      }
+    }
+    if (best && bestScore >= 55) {
+      used.add(best);
+      nameHits += 1;
+      qtyByMaster[best] = {
+        qty: pr.qty,
+        raw: pr.raw,
+        paperName: pr.paperName,
+        matchScore: bestScore
+      };
+    } else {
+      unmatchedPaper.push(pr);
+    }
+  }
+
+  // 品名がほとんど読めなかったときだけ、従来どおり上から順に当てる（並びが同じ前提）
+  let orderFallback = false;
+  if (nameHits === 0 && paperRows.some(r => r.qty)) {
+    orderFallback = true;
+    const n = Math.min(itemNames.length, paperRows.length);
+    for (let i = 0; i < n; i++) {
+      qtyByMaster[itemNames[i]] = {
+        qty: paperRows[i].qty,
+        raw: paperRows[i].raw,
+        paperName: paperRows[i].paperName || "",
+        matchScore: 0
+      };
+    }
+  }
+
+  const rows = itemNames.map(name => ({
+    name,
+    qty: qtyByMaster[name].qty,
+    raw: qtyByMaster[name].raw,
+    paperName: qtyByMaster[name].paperName,
+    matchScore: qtyByMaster[name].matchScore
+  }));
+  return {
+    rows,
+    meta: {
+      orderFallback,
+      nameHits,
+      paperRowCount: paperRows.length,
+      unmatchedPaper: unmatchedPaper.map(r => ({ paperName: r.paperName, qty: r.qty }))
+    }
+  };
 }
 let _paperScanStream = null;
 function stopPaperScanCamera() {
@@ -2392,12 +2504,14 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       rows: names.map(name => ({ name, qty: "", raw: "" })),
       detectedCustomer: detected,
       detectedGroup,
-      ocrStatus: "点数を読み取り中…"
+      ocrStatus: "品名と点数を読み取り中…"
     };
     render();
-    const rows = await ocrPaperTensuFromDataUrl(workUrl, names, p => {
-      setPaperScanProgress(`点数を読み取り中… ${Math.round(p * 100)}%`, 0.22 + p * 0.78);
+    const tensu = await ocrPaperTensuFromDataUrl(workUrl, names, p => {
+      setPaperScanProgress(`品名と点数を読み取り中… ${Math.round(p * 100)}%`, 0.22 + p * 0.78);
     });
+    const rows = tensu.rows || tensu;
+    const tensuMeta = tensu.meta || {};
     state.paperScan = {
       phase: "review",
       busy: false,
@@ -2405,12 +2519,20 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       imageUrl: workUrl,
       camError: "",
       rows,
+      tensuMeta,
       detectedCustomer: detected,
       detectedGroup
     };
     render();
-    if (autoBound) toast(`紙の客先名から「${state.customer}」に紐づけました。点数を確認してください`);
-    else toast("読み取り結果を確認してください");
+    if (tensuMeta.orderFallback) {
+      toast("紙の品名が読めなかったので、上から順に当てています。紙とマスタの並びが違うときは手で直してください", "error");
+    } else if (tensuMeta.unmatchedPaper && tensuMeta.unmatchedPaper.length) {
+      toast(`客先名OK。紙の品名を照合しましたが、マスタに無い行が ${tensuMeta.unmatchedPaper.length} 件あります。確認してください`);
+    } else if (autoBound) {
+      toast(`紙の客先名から「${state.customer}」に紐づけました。点数を確認してください`);
+    } else {
+      toast("紙の品名をマスタに照合しました。点数を確認してください");
+    }
     pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
   } catch (e) {
     console.error(e);
@@ -2541,23 +2663,38 @@ function renderPaperScanModal() {
       </div>
     </div>`;
   }
-  const rows = (ps.rows || []).map((r, i) => `
+  const meta = ps.tensuMeta || {};
+  const unmatched = meta.unmatchedPaper || [];
+  const rows = (ps.rows || []).map((r, i) => {
+    const paperHint = r.paperName && normalizeItemName(r.paperName) !== normalizeItemName(r.name)
+      ? `<div style="font-size:11px;color:#5a7a90;font-weight:600;margin-top:2px">紙「${esc(r.paperName)}」</div>`
+      : (r.paperName ? `<div style="font-size:11px;color:#2e7d32;font-weight:600;margin-top:2px">紙の品名と一致</div>` : "");
+    return `
     <div class="paper-scan-row">
-      <div style="font-size:13px;font-weight:700">${esc(r.name)}</div>
+      <div>
+        <div style="font-size:13px;font-weight:700">${esc(r.name)}</div>
+        ${paperHint}
+      </div>
       <input type="number" inputmode="numeric" data-paper-qty="${i}" value="${esc(r.qty)}" placeholder="空" ${ps.busy ? "disabled" : ""}>
-    </div>`).join("");
+    </div>`;
+  }).join("");
   const progressLabel = ps.busy
     ? (ps.ocrStatus || `読み取り中… ${Math.round((ps.progress || 0) * 100)}%`)
     : "確認して「数量に反映」";
   const detectedLine = ps.detectedCustomer
     ? `紙の客先名「${esc(ps.detectedCustomer)}」${ps.detectedGroup ? `（グループ ${esc(ps.detectedGroup)}）` : ""}→ 紐づけ「${esc(state.customer)}」。`
-    : `客先「${esc(state.customer)}」の品目順で点数列を読みます。`;
+    : `客先「${esc(state.customer)}」。`;
+  const matchLine = meta.orderFallback
+    ? `<span style="color:#c62828;font-weight:700">品名が読めず、上から順に当てています（紙とマスタの並びが同じときだけ正しい）。</span>`
+    : (unmatched.length
+      ? `紙の品名を照合。マスタに無い行 ${unmatched.length} 件${unmatched[0] && unmatched[0].paperName ? `（例: ${esc(unmatched[0].paperName)}）` : ""}。`
+      : "紙の品名をマスタに照合して点数を載せました。");
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳の点数読み取り">
         <h3 style="font-size:17px;margin:0 0 6px">紙の点数を読み取り</h3>
         <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">
-          ${detectedLine}結果は必ず確認してから反映。
+          ${detectedLine}${matchLine}結果は必ず確認してから反映。
         </p>
         <div class="paper-scan-grid">
           <div>
