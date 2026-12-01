@@ -507,6 +507,40 @@
     return { aspect: ww / Math.max(hh, 1), width: ww, height: hh };
   }
 
+  /**
+   * 縦長帳票をフレームに収めたときの理論上の最大面積比。
+   * 横長カメラ(16:9) × 縦台帳(≈0.81) だと上限はおおよそ 0.45 前後。
+   * 絶対閾値 0.55 だと「十分アップでも近づけ」と誤案内する。
+   */
+  function maxFeasiblePaperArea(frameW, frameH, docAspect) {
+    const fw = Math.max(1, Number(frameW) || 1);
+    const fh = Math.max(1, Number(frameH) || 1);
+    const da = Math.max(0.2, Number(docAspect) || DEFAULT_ASPECT);
+    const frameAspect = fw / fh;
+    if (frameAspect >= da) {
+      // 横長フレーム: 高さいっぱいまで寄ったときが最大
+      return Math.min(1, da / frameAspect);
+    }
+    // 縦長フレーム: 幅いっぱい
+    return Math.min(1, frameAspect / da);
+  }
+
+  /** 検出面積を、そのフレームで取りうる最大に対する充足率へ */
+  function paperFillQuality(areaRatio, frameW, frameH, docAspect) {
+    const maxA = maxFeasiblePaperArea(frameW, frameH, docAspect);
+    const ar = Math.max(0, Number(areaRatio) || 0);
+    const fillFrac = maxA > 1e-6 ? ar / maxA : 0;
+    return {
+      areaRatio: Math.round(ar * 1000) / 1000,
+      maxFeasible: Math.round(maxA * 1000) / 1000,
+      fillFrac: Math.round(fillFrac * 1000) / 1000,
+      // 充足率ベース（単純な絶対閾値ではない）
+      nearEnough: fillFrac >= 0.62,
+      goodDistance: fillFrac >= 0.78,
+      tooFar: fillFrac > 0 && fillFrac < 0.48
+    };
+  }
+
   function scoreQuad(pts, frameW, frameH, targetAspect, mode) {
     const loose = mode === "track";
     if (!isConvexQuad(pts)) return { score: 0, reason: "not_convex" };
@@ -524,22 +558,23 @@
     for (const p of pts) {
       if (p[0] <= margin || p[1] <= margin || p[0] >= frameW - 1 - margin || p[1] >= frameH - 1 - margin) edgeTouch += 1;
     }
-    if (edgeTouch >= 3 && areaRatio < 0.45) return { score: 0, reason: "clipped" };
+    const fillQ = paperFillQuality(areaRatio, frameW, frameH, targetAspect);
+    // 絶対面積ではなく、理論最大に対する充足率で「小さい欠け」を判定
+    if (edgeTouch >= 3 && fillQ.fillFrac < 0.85) return { score: 0, reason: "clipped" };
 
     let score = 28;
-    // 撮影距離設計: 面積が大きいほど加点（文字を大きく写す）
-    // アップ優先だが、机ごと大きく取った誤検出が常に首位に来ないよう上限を抑える
-    score += Math.min(48, areaRatio * 58);
-    if (areaRatio >= 0.55) score += 10;
-    if (areaRatio >= 0.72) score += 8;
+    // 撮影距離設計: 充足率が高いほど加点（横画面の絶対%上限ズレを避ける）
+    score += Math.min(48, fillQ.fillFrac * 48);
+    if (fillQ.goodDistance) score += 10;
+    if (fillQ.fillFrac >= 0.90) score += 8;
     // 台帳票の縦横比に近いものを優先
     score += Math.max(0, 38 - aspectErr * 90);
-    if (areaRatio < 0.45) score -= edgeTouch * 10;
-    else if (areaRatio < 0.65) score -= edgeTouch * 3;
+    if (fillQ.fillFrac < 0.78) score -= edgeTouch * 10;
+    else if (fillQ.fillFrac < 0.90) score -= edgeTouch * 3;
     // 遠すぎ候補は残すが順位を下げる（完全却下は area 下限のみ）
-    if (areaRatio < 0.28) score -= 25;
-    else if (areaRatio < 0.40) score -= 10;
-    return { score, reason: "ok", areaRatio, aspect, aspectErr };
+    if (fillQ.tooFar) score -= 25;
+    else if (!fillQ.nearEnough) score -= 10;
+    return { score, reason: "ok", areaRatio, aspect, aspectErr, fillQuality: fillQ };
   }
 
   /**
@@ -854,7 +889,7 @@
       case "out_of_bounds":
         return "紙の端が切れています。四隅がすべて見える位置まで、少しだけ引いてください。";
       case "too_far":
-        return "台帳が小さく写っています。文字が読めるよう、もう少し近づいて四隅が入る範囲で撮ってください。";
+        return "台帳がまだ小さく写っています。四隅が画面内に入る範囲で、もう一段近づいてください。";
       case "blurry":
         return "ピントが合っていないようです。台帳にピントが合ってから、近づいて撮ってください。";
       case "bad_aspect":
@@ -1491,9 +1526,19 @@
       let outH = bestOrient.outH;
       const corners = bestOrient.corners;
 
-      // 遠すぎ成功を防ぐ（OCR用画素が足りない）
-      const areaRatioFull = Number(cand.areaRatio) || 0;
-      if (areaRatioFull > 0 && areaRatioFull < 0.32) {
+      // 遠すぎ判定は「フレーム内の理論最大占有」に対する充足率で行う
+      // （横画面×縦台帳では絶対面積0.45前後がほぼ上限）
+      const areaFromCorners = polygonArea(corners) / Math.max(1, img.width * img.height);
+      const areaRatioFull = areaFromCorners || Number(cand.areaRatio) || 0;
+      const fillQ = paperFillQuality(areaRatioFull, img.width, img.height, aspect);
+      // 長辺画素でも保険: 十分大きいなら拒否しない
+      const longPx = Math.max(
+        edgeLen(corners[0], corners[1]),
+        edgeLen(corners[0], corners[3])
+      );
+      const longFrac = longPx / Math.max(img.width, img.height);
+      const rejectFar = fillQ.tooFar && longFrac < 0.72;
+      if (rejectFar) {
         const annotatedFar = await annotateCorners(dataUrl, corners, "#FF9100");
         const warpedUrlFar = warped.toDataURL("image/jpeg", 0.92);
         lastFail = {
@@ -1510,6 +1555,8 @@
             method: cand.method,
             detectScore: cand.score,
             areaRatio: areaRatioFull,
+            fillQuality: fillQ,
+            longFrac: Math.round(longFrac * 1000) / 1000,
             orientation: orientDebug,
             structure,
             regions,
@@ -1645,10 +1692,12 @@
       const meta = {
         method: `${cand.method}+orient${bestOrient.rot}`,
         detectScore: cand.score,
-        areaRatio: cand.areaRatio,
+        areaRatio: areaRatioFull || cand.areaRatio,
         aspect: cand.aspect,
         aspectErr: cand.aspectErr,
         sharpness: sharp,
+        fillQuality: fillQ,
+        longFrac: Math.round(longFrac * 1000) / 1000,
         orientation: orientDebug,
         structure,
         fill,
@@ -1812,6 +1861,7 @@
       };
     }
     const corners = best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+    const fillQuality = paperFillQuality(best.areaRatio, sw, sh, aspect);
     return {
       ok: true,
       corners,
@@ -1819,6 +1869,7 @@
       areaRatio: best.areaRatio,
       aspect: best.aspect,
       score: best.score,
+      fillQuality,
       frame: { w: sw, h: sh },
       elapsedMs: Math.round(nowMs() - t0),
       mode: usedMethodPrefix.indexOf("track") >= 0 ? "track" : "search"
@@ -1831,6 +1882,8 @@
     ensureOpenCv,
     resetOpenCvWorker,
     hintForReason,
-    annotateCorners
+    annotateCorners,
+    maxFeasiblePaperArea,
+    paperFillQuality
   };
 })(typeof window !== "undefined" ? window : globalThis);

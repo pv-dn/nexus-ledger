@@ -490,7 +490,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v99-smooth-live";
+const APP_BUILD = "20261201-v100-fill-aware";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -580,7 +580,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=99", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=100", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2425,19 +2425,32 @@ function startPaperScannerLoop() {
         const hint = document.getElementById("paper-scan-cam-hint");
         if (!hint || !state.paperScan || state.paperScan.phase !== "camera") return;
         if (state.paperScan.camError) return;
-        const area = snap && snap.meta && Number(snap.meta.areaRatio);
+        // 横画面×縦台帳では面積比の上限が約45%。絶対値ではなく充足率で案内する
+        let fq = snap && snap.meta && snap.meta.fillQuality;
+        if (!fq && snap && snap.meta && snap.meta.areaRatio != null && window.PaperWarp?.paperFillQuality) {
+          const fr = snap.meta.frame || {};
+          fq = window.PaperWarp.paperFillQuality(
+            snap.meta.areaRatio,
+            fr.w || (document.getElementById("paper-scan-video")?.videoWidth) || 1280,
+            fr.h || (document.getElementById("paper-scan-video")?.videoHeight) || 720,
+            PAPER_FORM.aspect
+          );
+        }
+        const fillFrac = fq && Number(fq.fillFrac);
         if (snap.status === "live") {
-          if (area > 0 && area < 0.40) {
-            hint.textContent = "もう少し近づくと文字が読みやすいです（四隅は画面内に）";
-          } else if (area >= 0.55) {
+          if (fq && fq.goodDistance) {
             hint.textContent = "良い距離です。ピントが合っていればシャッター";
+          } else if (fq && fq.nearEnough) {
+            hint.textContent = "この距離でOK。四隅が見えていればシャッター";
+          } else if (fillFrac > 0 && fillFrac < 0.55) {
+            hint.textContent = "もう少し近づくと文字が読みやすいです（四隅は画面内に）";
           } else {
-            hint.textContent = "追従中。可能ならもう少し近づいてシャッター";
+            hint.textContent = "追従中。四隅が見えていればシャッター";
           }
         } else if (snap.status === "stale") {
           hint.textContent = "台帳をつかみ直しています…四隅が見える位置で";
         } else {
-          hint.textContent = "近づいて大きく写し、四隅が欠けない位置へ（枠に合わせなくてOK）";
+          hint.textContent = "台帳の四隅が画面に入るように向けてください（枠に合わせなくてOK）";
         }
       }
     });
@@ -2748,6 +2761,8 @@ async function capturePaperScanFromVideo() {
     } catch {}
     // 撮影直前にOCR部品を温め始める（カメラ起動中は読まない＝カクつき軽減）
     ensureTesseract().catch(() => {});
+    const videoW = video.videoWidth;
+    const videoH = video.videoHeight;
     let still;
     try {
       still = await captureAssistStillDataUrl(video);
@@ -2755,10 +2770,28 @@ async function capturePaperScanFromVideo() {
       console.warn(e);
       still = {
         dataUrl: captureFullFrameFromVideo(video),
-        captureMeta: { videoW: video.videoWidth, videoH: video.videoHeight, stillSource: "videoFrame-fallback" }
+        captureMeta: { videoW, videoH, stillSource: "videoFrame-fallback" }
       };
     }
-    const captureMeta = { ...(still.captureMeta || {}), areaHint };
+    // ImageCapture 静止画はライブと解像度が違うことがある → 四隅座標を静止画へ写す
+    if (priorCorners && still.captureMeta && still.captureMeta.stillW && still.captureMeta.stillH && videoW && videoH) {
+      const sx = still.captureMeta.stillW / videoW;
+      const sy = still.captureMeta.stillH / videoH;
+      if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01) {
+        priorCorners = priorCorners.map(p => [p[0] * sx, p[1] * sy]);
+      }
+    }
+    let fillQuality = null;
+    if (areaHint != null && window.PaperWarp?.paperFillQuality) {
+      fillQuality = window.PaperWarp.paperFillQuality(areaHint, videoW, videoH, PAPER_FORM.aspect);
+    }
+    const captureMeta = {
+      ...(still.captureMeta || {}),
+      areaHint,
+      fillQuality,
+      videoW,
+      videoH
+    };
     stopPaperScanCamera();
     runPaperWarpAssistFromDataUrl(still.dataUrl, { priorCorners, captureMeta });
     return;
@@ -3315,7 +3348,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "映像は軽く動かします。近づいて四隅が見えたらシャッター（タップでピント可）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "映像は軽く動かします。四隅が見えたらシャッター（タップでピント可）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -3492,7 +3525,10 @@ function renderPaperScanModal() {
     cap.stillW ? `撮影 ${cap.stillW}×${cap.stillH}${cap.stillSource ? `(${cap.stillSource})` : ""}` : "",
     warpOut && warpOut.w ? `補正 ${warpOut.w}×${warpOut.h}` : "",
     sz.ocrInput ? `OCR入力 ${sz.ocrInput.w}×${sz.ocrInput.h}` : "",
-    cap.areaHint != null ? `検出面積比 ${Math.round(Number(cap.areaHint) * 100)}%` : ""
+    cap.areaHint != null ? `検出占有 ${Math.round(Number(cap.areaHint) * 100)}%` : "",
+    cap.fillQuality && cap.fillQuality.maxFeasible != null
+      ? `上限 ${Math.round(Number(cap.fillQuality.maxFeasible) * 100)}%／充足 ${Math.round(Number(cap.fillQuality.fillFrac) * 100)}%`
+      : ""
   ].filter(Boolean).join(" ／ ");
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">

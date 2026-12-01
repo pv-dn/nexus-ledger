@@ -238,7 +238,9 @@
         meta: {
           method: res.method,
           areaRatio: res.areaRatio,
-          score: res.score
+          score: res.score,
+          fillQuality: res.fillQuality || null,
+          frame: res.frame || null
         }
       };
       trackAnchor = { corners: res.corners, since: trackAnchor ? trackAnchor.since : t };
