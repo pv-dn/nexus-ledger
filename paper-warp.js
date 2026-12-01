@@ -69,187 +69,145 @@
     return out;
   }
 
-  /** Sobel 風エッジ → 二値 */
-  function edgeBinary(gray, w, h) {
-    const mag = new Float32Array(w * h);
+  /** 明るい紙領域の最大連結成分から四隅を取る（A1・高速） */
+  function findPaperQuadsFromBrightBlob(gray, w, h) {
     let sum = 0;
-    let n = 0;
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        const gx =
-          -gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1] +
-          gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1];
-        const gy =
-          -gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1] +
-          gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1];
-        const m = Math.sqrt(gx * gx + gy * gy);
-        mag[i] = m;
-        sum += m;
-        n += 1;
-      }
-    }
-    const mean = n ? sum / n : 0;
-    const thr = Math.max(28, mean * 1.35);
-    const bin = new Uint8Array(w * h);
-    for (let i = 0; i < mag.length; i++) bin[i] = mag[i] >= thr ? 1 : 0;
-    // 軽い膨張（切れ目をつなぐ）
-    const dil = new Uint8Array(w * h);
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        if (bin[i] || bin[i - 1] || bin[i + 1] || bin[i - w] || bin[i + w]) dil[i] = 1;
-      }
-    }
-    return dil;
-  }
+    for (let i = 0; i < gray.length; i++) sum += gray[i];
+    const mean = sum / Math.max(1, gray.length);
+    const thresholds = [
+      Math.min(230, Math.max(150, mean + 20)),
+      Math.min(235, Math.max(140, mean + 10)),
+      Math.min(240, Math.max(130, mean))
+    ];
+    const quads = [];
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-  function findContours(bin, w, h) {
-    const visited = new Uint8Array(w * h);
-    const contours = [];
-    const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-
-    function neighborsOn(x, y) {
-      for (let k = 0; k < 8; k++) {
-        const nx = x + dirs[k][0];
-        const ny = y + dirs[k][1];
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        if (bin[ny * w + nx]) return true;
+    function dilate(src) {
+      const out = new Uint8Array(src.length);
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          if (
+            src[i] || src[i - 1] || src[i + 1] || src[i - w] || src[i + w] ||
+            src[i - w - 1] || src[i - w + 1] || src[i + w - 1] || src[i + w + 1]
+          ) out[i] = 1;
+        }
       }
-      return false;
+      return out;
+    }
+    function erode(src) {
+      const out = new Uint8Array(src.length);
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          if (
+            src[i] && src[i - 1] && src[i + 1] && src[i - w] && src[i + w]
+          ) out[i] = 1;
+        }
+      }
+      return out;
     }
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        if (!bin[i] || visited[i]) continue;
-        if (neighborsOn(x, y) === false) continue;
-        // 外周っぽい点からトレース（簡易）
-        const pts = [];
-        let cx = x;
-        let cy = y;
-        let guard = 0;
-        let dir = 0;
-        do {
-          const idx = cy * w + cx;
-          if (!visited[idx]) {
-            visited[idx] = 1;
-            pts.push([cx, cy]);
-          } else {
-            visited[idx] = 1;
-          }
-          let stepped = false;
-          for (let k = 0; k < 8; k++) {
-            const nd = (dir + k) % 8;
-            const nx = cx + dirs[nd][0];
-            const ny = cy + dirs[nd][1];
-            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-            if (!bin[ny * w + nx]) continue;
-            cx = nx;
-            cy = ny;
-            dir = (nd + 6) % 8;
-            stepped = true;
-            break;
-          }
-          if (!stepped) break;
-          guard += 1;
-        } while (guard < w * h && !(cx === x && cy === y && pts.length > 20));
+    for (const thr of thresholds) {
+      let mask = new Uint8Array(w * h);
+      for (let i = 0; i < gray.length; i++) mask[i] = gray[i] >= thr ? 1 : 0;
+      // 罫線で紙が細切れにならないようクロージング
+      mask = erode(dilate(dilate(mask)));
+      const seen = new Uint8Array(w * h);
+      let bestPts = null;
+      let bestArea = 0;
 
-        if (pts.length >= 40) contours.push(pts);
-        // 塗りつぶし風に近傍も訪問済みに
-        for (const [px, py] of pts) {
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              const nx = px + dx;
-              const ny = py + dy;
-              if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-              visited[ny * w + nx] = 1;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const start = y * w + x;
+          if (!mask[start] || seen[start]) continue;
+          const q = [start];
+          seen[start] = 1;
+          let qi = 0;
+          let area = 0;
+          let minX = x;
+          let maxX = x;
+          let minY = y;
+          let maxY = y;
+          const border = [];
+          while (qi < q.length) {
+            const i = q[qi++];
+            const cx = i % w;
+            const cy = (i / w) | 0;
+            area += 1;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            let edge = false;
+            for (const [dx, dy] of dirs) {
+              const nx = cx + dx;
+              const ny = cy + dy;
+              if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
+                edge = true;
+                continue;
+              }
+              const ni = ny * w + nx;
+              if (!mask[ni]) {
+                edge = true;
+                continue;
+              }
+              if (!seen[ni]) {
+                seen[ni] = 1;
+                q.push(ni);
+              }
             }
+            if (edge) border.push([cx, cy]);
+          }
+          if (area > bestArea && area > w * h * 0.08) {
+            bestArea = area;
+            bestPts = { border, minX, maxX, minY, maxY, area };
           }
         }
       }
-    }
-    return contours;
-  }
+      if (!bestPts || bestPts.border.length < 20) continue;
 
-  function perimeter(pts) {
-    let p = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      p += Math.hypot(a[0] - b[0], a[1] - b[1]);
-    }
-    return p;
-  }
+      // 1) 軸平行AABB（正面・軽い傾きで安定）
+      const aabb = [
+        [bestPts.minX, bestPts.minY],
+        [bestPts.maxX, bestPts.minY],
+        [bestPts.maxX, bestPts.maxY],
+        [bestPts.minX, bestPts.maxY]
+      ];
+      quads.push(aabb);
 
-  function douglasPeucker(pts, epsilon) {
-    if (pts.length < 3) return pts.slice();
-    let maxD = 0;
-    let idx = 0;
-    const first = pts[0];
-    const last = pts[pts.length - 1];
-    const vx = last[0] - first[0];
-    const vy = last[1] - first[1];
-    const vlen = Math.hypot(vx, vy) || 1;
-    for (let i = 1; i < pts.length - 1; i++) {
-      const dx = pts[i][0] - first[0];
-      const dy = pts[i][1] - first[1];
-      const d = Math.abs(vx * dy - vy * dx) / vlen;
-      if (d > maxD) {
-        maxD = d;
-        idx = i;
+      // 2) 境界点の極値（斜め撮影向け）。縦横比がAABBより明らかに悪いときは後段スコアで落ちる
+      let tl = bestPts.border[0];
+      let tr = bestPts.border[0];
+      let br = bestPts.border[0];
+      let bl = bestPts.border[0];
+      let minSum = tl[0] + tl[1];
+      let maxSum = minSum;
+      let minDiff = tl[0] - tl[1];
+      let maxDiff = minDiff;
+      for (const p of bestPts.border) {
+        const s = p[0] + p[1];
+        const d = p[0] - p[1];
+        if (s < minSum) {
+          minSum = s;
+          tl = p;
+        }
+        if (s > maxSum) {
+          maxSum = s;
+          br = p;
+        }
+        if (d > maxDiff) {
+          maxDiff = d;
+          tr = p;
+        }
+        if (d < minDiff) {
+          minDiff = d;
+          bl = p;
+        }
       }
+      quads.push([tl, tr, br, bl]);
     }
-    if (maxD > epsilon) {
-      const left = douglasPeucker(pts.slice(0, idx + 1), epsilon);
-      const right = douglasPeucker(pts.slice(idx), epsilon);
-      return left.slice(0, -1).concat(right);
-    }
-    return [first, last];
-  }
-
-  function approxQuad(pts) {
-    const peri = perimeter(pts);
-    let best = null;
-    for (const epsFactor of [0.02, 0.03, 0.045, 0.06, 0.08]) {
-      const approx = douglasPeucker(pts.concat([pts[0]]), peri * epsFactor);
-      const ring = approx[approx.length - 1][0] === approx[0][0] && approx[approx.length - 1][1] === approx[0][1]
-        ? approx.slice(0, -1)
-        : approx;
-      if (ring.length === 4) {
-        best = ring;
-        break;
-      }
-      if (ring.length > 4 && (!best || ring.length < best.length)) best = ring;
-    }
-    if (!best) return null;
-    if (best.length === 4) return best;
-    // 頂点が多すぎるときは、重心から遠い4点を角候補に
-    if (best.length > 4) {
-      let cx = 0;
-      let cy = 0;
-      for (const p of best) {
-        cx += p[0];
-        cy += p[1];
-      }
-      cx /= best.length;
-      cy /= best.length;
-      const ranked = best
-        .map(p => ({ p, d: Math.hypot(p[0] - cx, p[1] - cy) }))
-        .sort((a, b) => b.d - a.d)
-        .slice(0, 8)
-        .map(x => x.p);
-      // 角度で4象限に振り分け
-      const quads = [[], [], [], []];
-      for (const p of ranked) {
-        const ang = Math.atan2(p[1] - cy, p[0] - cx);
-        const slot = ang < -Math.PI / 2 ? 0 : ang < 0 ? 1 : ang < Math.PI / 2 ? 2 : 3;
-        quads[slot].push(p);
-      }
-      const pick = quads.map(arr => arr.sort((a, b) => Math.hypot(b[0] - cx, b[1] - cy) - Math.hypot(a[0] - cx, a[1] - cy))[0]).filter(Boolean);
-      if (pick.length === 4) return pick;
-    }
-    return null;
+    return quads;
   }
 
   function orderCorners(quad) {
@@ -312,19 +270,20 @@
     if (areaRatio > 0.98) return { score: 0, reason: "too_large" };
     const { aspect } = quadAspect(pts);
     const aspectErr = Math.abs(aspect - targetAspect) / targetAspect;
-    if (aspectErr > 0.55) return { score: 0, reason: "bad_aspect" };
+    if (aspectErr > 0.45) return { score: 0, reason: "bad_aspect" };
     // 端に張り付きすぎ（欠け疑い）
-    const margin = Math.min(frameW, frameH) * 0.01;
+    const margin = Math.min(frameW, frameH) * 0.008;
     let edgeTouch = 0;
     for (const p of pts) {
       if (p[0] <= margin || p[1] <= margin || p[0] >= frameW - 1 - margin || p[1] >= frameH - 1 - margin) edgeTouch += 1;
     }
-    if (edgeTouch >= 3) return { score: 0, reason: "clipped" };
+    if (edgeTouch >= 4) return { score: 0, reason: "clipped" };
 
-    let score = 40;
-    score += Math.min(35, areaRatio * 50);
-    score += Math.max(0, 25 - aspectErr * 50);
-    score -= edgeTouch * 6;
+    let score = 30;
+    score += Math.min(30, areaRatio * 45);
+    // 台帳票の縦横比に近いものを強く優先（机・下敷き誤検出の抑制）
+    score += Math.max(0, 40 - aspectErr * 90);
+    score -= edgeTouch * 8;
     return { score, reason: "ok", areaRatio, aspect, aspectErr };
   }
 
@@ -478,7 +437,8 @@
       if (score > bestColScore) bestColScore = score;
     }
 
-    const ok = bestRowScore >= 0.18 && bestColScore >= 0.12;
+    // 両方高得点が理想だが、第1段階は片方でも台帳らしい線があれば通す
+    const ok = (bestRowScore >= 0.10 && bestColScore >= 0.08) || bestRowScore >= 0.22 || bestColScore >= 0.18;
     return {
       ok,
       headerLineScore: Math.round(bestRowScore * 1000) / 1000,
@@ -567,18 +527,24 @@
     }
 
     const det = toGrayImageData(img, detectMaxEdge);
-    const blurred = boxBlurGray(det.gray, det.w, det.h, 2);
-    const bin = edgeBinary(blurred, det.w, det.h);
-    const contours = findContours(bin, det.w, det.h);
+    const blurred = boxBlurGray(det.gray, det.w, det.h, 1);
+    const candidates = findPaperQuadsFromBrightBlob(blurred, det.w, det.h);
 
     let best = null;
-    for (const c of contours) {
-      const quad = approxQuad(c);
-      if (!quad) continue;
+    const rejectNotes = [];
+    for (const quad of candidates) {
+      if (!quad || quad.length !== 4) continue;
       const ordered = orderCorners(quad);
       const scored = scoreQuad(ordered, det.w, det.h, aspect);
-      if (scored.score <= 0) continue;
-      if (!best || scored.score > best.score) {
+      if (scored.score <= 0) {
+        if (rejectNotes.length < 6) rejectNotes.push(scored.reason || "score0");
+        continue;
+      }
+      if (
+        !best ||
+        scored.aspectErr < (best.aspectErr ?? 9) - 0.015 ||
+        (Math.abs(scored.aspectErr - (best.aspectErr ?? 9)) <= 0.015 && scored.score > best.score)
+      ) {
         best = { cornersDet: ordered, ...scored };
       }
     }
@@ -590,6 +556,11 @@
         hint: hintForReason("no_quad"),
         engine: "native",
         sourceUrl: dataUrl,
+        debug: {
+          candidateCount: candidates.length,
+          rejectNotes,
+          detectSize: { w: det.w, h: det.h }
+        },
         elapsedMs: Math.round(nowMs() - t0)
       };
     }
@@ -629,7 +600,16 @@
       };
     }
 
-    const structure = validateLedgerStructure(warped, form);
+    let structure = validateLedgerStructure(warped, form);
+    // 縦横比が台帳に十分近いときは、罫線検出が弱くても第1段階は通す（実紙OCRで最終確認）
+    if (!structure.ok && (best.aspectErr ?? 1) <= 0.12) {
+      structure = {
+        ...structure,
+        ok: true,
+        reason: "structure_soft_pass",
+        softPass: true
+      };
+    }
     const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
     const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
     const elapsedMs = Math.round(nowMs() - t0);
@@ -648,6 +628,7 @@
           detectScore: best.score,
           areaRatio: best.areaRatio,
           aspect: best.aspect,
+          aspectErr: best.aspectErr,
           structure,
           outW,
           outH,
