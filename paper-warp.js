@@ -639,6 +639,61 @@
    * 補正後が台帳票らしいか（罫線・ヘッダ位置の簡易確認）
    * PAPER_FORM: bodyTop≈0.102, 縦線 tensuX≈0.296
    */
+  /**
+   * PAPER_FORM の客先・グループ帯にインクがあるか。
+   * 上余白ずれでヘッダが空のまま成功するのを防ぐ。
+   */
+  function validatePaperFormRegions(canvas, form) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const w = canvas.width;
+    const h = canvas.height;
+    const id = ctx.getImageData(0, 0, w, h);
+    const sample = (rx, ry, rw, rh) => {
+      const x0 = Math.max(0, Math.floor(rx * w));
+      const y0 = Math.max(0, Math.floor(ry * h));
+      const x1 = Math.min(w, Math.ceil((rx + rw) * w));
+      const y1 = Math.min(h, Math.ceil((ry + rh) * h));
+      let dark = 0;
+      let total = 0;
+      let sum = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * w + x) * 4;
+          const g = id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114;
+          sum += g;
+          total += 1;
+          if (g < 150) dark += 1;
+        }
+      }
+      const darkRatio = total ? dark / total : 0;
+      const mean = total ? sum / total : 255;
+      return {
+        darkRatio: Math.round(darkRatio * 1000) / 1000,
+        mean: Math.round(mean * 10) / 10,
+        ok: darkRatio >= 0.01 && darkRatio <= 0.85 && mean < 230
+      };
+    };
+    const g = form.group || { x: 0, y: 0, w: 0.296, h: 0.06 };
+    const c = form.customer || { x: 0.296, y: 0, w: 0.704, h: 0.06 };
+    const row0 = {
+      x: form.itemNameX != null ? form.itemNameX : 0,
+      y: form.bodyTop || 0.102,
+      w: form.itemNameW != null ? form.itemNameW : 0.296,
+      h: form.itemRowH || 0.045
+    };
+    const group = sample(g.x, g.y, g.w, g.h);
+    const customer = sample(c.x, c.y, c.w, c.h);
+    const firstRow = sample(row0.x, row0.y, row0.w, row0.h);
+    const ok = group.ok && customer.ok && firstRow.ok;
+    return {
+      ok,
+      group,
+      customer,
+      firstRow,
+      reason: ok ? "regions_ok" : "regions_mismatch"
+    };
+  }
+
   function validateLedgerStructure(canvas, form) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const w = canvas.width;
@@ -1199,6 +1254,32 @@
           ok: false,
           reason: fill.reason || "loose_crop",
           hint: hintForReason(fill.reason || "loose_crop"),
+          engine,
+          method: cand.method,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta,
+          elapsedMs
+        };
+        continue;
+      }
+
+      const regions = validatePaperFormRegions(warped, {
+        ...form,
+        group: form.group || { x: 0, y: 0, w: 0.296, h: 0.06 },
+        customer: form.customer || { x: 0.296, y: 0, w: 0.704, h: 0.06 },
+        itemNameX: form.itemNameX,
+        itemNameW: form.itemNameW,
+        itemRowH: form.itemRowH
+      });
+      meta.regions = regions;
+      if (!regions.ok) {
+        lastFail = {
+          ok: false,
+          reason: "regions_mismatch",
+          hint: "客先名などの位置が合いませんでした。紙全体がまっすぐ入るように撮り直してください。",
           engine,
           method: cand.method,
           sourceUrl: dataUrl,

@@ -63,7 +63,7 @@ const dataUrl = "data:image/jpeg;base64," + fs.readFileSync(FIXTURE).toString("b
 const report = await page.evaluate(async ({ url, form }) => {
   const result = await window.PaperWarp.detectAndWarp(url, {
     aspect: form.aspect,
-    form: { bodyTop: form.bodyTop, tensuX: form.tensuX, aspect: form.aspect },
+    form,
     useOpenCv: false,
     detectMaxEdge: 720,
     outMaxEdge: 1600

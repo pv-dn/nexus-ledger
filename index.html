@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v92-form-align";
+const APP_BUILD = "20261201-v93-preview-regions";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=92", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=93", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2598,6 +2598,11 @@ function showPaperWarpPreview(dataUrl, result) {
   };
   render();
 }
+function paperScanPreviewUrl(ps) {
+  if (!ps) return "";
+  // 客先選択・確認では補正後を優先（生写真＋暗い余白で小さく見えるのを防ぐ）
+  return ps.warpedUrl || ps.annotatedUrl || ps.imageUrl || "";
+}
 
 /**
  * 撮影画像全体から紙を検出→台形補正。
@@ -2656,9 +2661,16 @@ async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
       );
     };
     try {
-      const result = await window.PaperWarp.detectAndWarp(dataUrl, {
+      const     result = await window.PaperWarp.detectAndWarp(dataUrl, {
         aspect: PAPER_FORM.aspect,
-        form: PAPER_FORM,
+        form: {
+          ...PAPER_FORM,
+          group: PAPER_FORM.group,
+          customer: PAPER_FORM.customer,
+          itemNameX: PAPER_FORM.itemNameX,
+          itemNameW: PAPER_FORM.itemNameW,
+          itemRowH: PAPER_FORM.itemRowH
+        },
         detectMaxEdge: useOpenCv ? 960 : 720,
         outMaxEdge: 1600,
         useOpenCv: !!useOpenCv,
@@ -2824,6 +2836,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
         busy: false,
         progress: 0,
         imageUrl: workUrl,
+        // OCRに渡した補正画像をプレビューでも明示（暗い letterbox で小さく見せない）
+        warpedUrl: aligned ? dataUrl : (state.paperScan && state.paperScan.warpedUrl) || "",
         camError: "",
         rows: [],
         // 絞り込みは空のまま（誤候補名で正解を隠さない）。候補はスコア順で上に出る
@@ -3091,7 +3105,7 @@ function renderPaperScanModal() {
           </div>
         </div>
         ${detected}
-        ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:min(28vh,220px);width:100%;object-fit:contain;margin-bottom:10px;background:#111">` : ""}
+        ${paperScanPreviewUrl(ps) ? `<div style="display:flex;justify-content:center;margin:0 0 10px;padding:8px;background:#eef3f8;border:1px solid #d5e2ec;border-radius:8px"><img class="paper-scan-preview" src="${paperScanPreviewUrl(ps)}" alt="補正した紙" style="max-height:min(42vh,340px);width:auto;max-width:100%;object-fit:contain;margin:0;background:#fff"></div>` : ""}
         <div class="paper-scan-actions" style="justify-content:stretch;margin:0 0 12px;gap:8px">
           <button type="button" class="btn btn-primary" id="paper-scan-retake" style="flex:1;min-height:52px;font-size:17px;font-weight:900">もう一度撮る</button>
         </div>
