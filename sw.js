@@ -1,12 +1,15 @@
-const CACHE_NAME = "nexus-ledger-v84";
+const CACHE_NAME = "nexus-ledger-v87";
 const SHELL = [
   "./index.html",
   "./guide.html",
   "./manifest.webmanifest",
   "./paper-template.svg",
+  "./paper-warp.js",
+  "./paper-warp-cv.worker.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];
+/* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
 self.addEventListener("install", event => {
   event.waitUntil(
