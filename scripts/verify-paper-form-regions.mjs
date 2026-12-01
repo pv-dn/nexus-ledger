@@ -51,7 +51,7 @@ const server = http.createServer((req, res) => {
 });
 
 await new Promise(r => server.listen(PORT, "127.0.0.1", r));
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, channel: "chrome" });
 const page = await browser.newPage();
 await page.setContent(
   `<!doctype html><script src="http://127.0.0.1:${PORT}/paper-warp.js"></script>`,

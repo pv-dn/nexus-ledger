@@ -797,10 +797,92 @@
       case "opencv_load_failed":
         // OpenCVは補助。主メッセージは紙検出失敗として扱う
         return "紙を自動で特定できませんでした。四隅が入るように撮り直してください。";
+      case "regions_mismatch":
+        return "客先名などの位置が合いませんでした。紙全体がまっすぐ入るように撮り直してください。";
+      case "orientation_uncertain":
+        return "台帳の上下が特定できませんでした。もう一度、紙全体が入るように撮ってください。";
       default:
         return "紙を検出できませんでした。四隅が見えるように撮ってください。";
     }
   }
+
+  /** 画像上の四隅 [tl,tr,br,bl] を、帳票の向きとして rot 度だけ回した対応に付け替える */
+  function orientCorners(ordered, rot) {
+    const pts = ordered.map(p => [p[0], p[1]]);
+    const a = pts[0];
+    const b = pts[1];
+    const c = pts[2];
+    const d = pts[3];
+    const r = ((Number(rot) || 0) % 360 + 360) % 360;
+    if (r === 90) return [d, a, b, c];
+    if (r === 180) return [c, d, a, b];
+    if (r === 270) return [b, c, d, a];
+    return [a, b, c, d];
+  }
+
+  function edgeLen(a, b) {
+    return Math.hypot(b[0] - a[0], b[1] - a[1]);
+  }
+
+  /** 四隅対応から見た帳票の width/height（正立なら PAPER_FORM.aspect に近い） */
+  function documentEdgeAspect(corners) {
+    const top = edgeLen(corners[0], corners[1]);
+    const bottom = edgeLen(corners[3], corners[2]);
+    const left = edgeLen(corners[0], corners[3]);
+    const right = edgeLen(corners[1], corners[2]);
+    const ww = (top + bottom) / 2;
+    const hh = (left + right) / 2;
+    return ww / Math.max(hh, 1e-6);
+  }
+
+  /**
+   * 正立度の採点（手書き内容に依存しすぎない）。
+   * 罫線配置・縦横比・PAPER_FORM領域のインクを使う。
+   */
+  function scoreUprightLayout(canvas, form, edgeAspect, targetAspect) {
+    const structure = validateLedgerStructure(canvas, form);
+    const regions = validatePaperFormRegions(canvas, {
+      ...form,
+      group: form.group || { x: 0, y: 0, w: 0.296, h: 0.06 },
+      customer: form.customer || { x: 0.296, y: 0, w: 0.704, h: 0.06 },
+      itemNameX: form.itemNameX,
+      itemNameW: form.itemNameW,
+      itemRowH: form.itemRowH
+    });
+    const fill = measureWarpedContentFill(canvas);
+    const aspectErr = Math.abs(edgeAspect - targetAspect) / Math.max(targetAspect, 1e-6);
+    const aspectFit = Math.max(0, 1 - aspectErr / 0.45);
+
+    let score = 0;
+    // 縦横比が合わない向きは強く減点（90度誤補正の文字つぶれ防止）
+    score += aspectFit * 55;
+    score += structure.headerLineScore * 35;
+    score += structure.vLineScore * 35;
+    if (structure.ok) score += 12;
+    // 両方そこそこある向きを優先（片方だけ突出は誤向きが多い）
+    const bal = 1 - Math.min(1, Math.abs(structure.headerLineScore - structure.vLineScore) * 1.2);
+    score += bal * 8;
+    if (regions.ok) score += 28;
+    // 罫線があれば暗画素が出る（空欄でも枠線がある）。手書き有無には依存しにくい
+    score += Math.min(0.35, regions.group.darkRatio || 0) * 20;
+    score += Math.min(0.35, regions.customer.darkRatio || 0) * 28;
+    score += Math.min(0.35, regions.firstRow.darkRatio || 0) * 18;
+    if (fill.ok) score += 8;
+    if (fill.margins && fill.margins.t <= 0.04) score += 4;
+
+    return {
+      score: Math.round(score * 10) / 10,
+      structure,
+      regions,
+      fill,
+      aspectErr: Math.round(aspectErr * 1000) / 1000,
+      aspectFit: Math.round(aspectFit * 1000) / 1000,
+      edgeAspect: Math.round(edgeAspect * 1000) / 1000
+    };
+  }
+
+  const ORIENT_MIN_SCORE = 48;
+  const ORIENT_MIN_MARGIN = 7;
 
   const OPENCV_WORKER_URL = "./paper-warp-cv.worker.js";
   const OPENCV_INIT_TIMEOUT_MS = 10000;
@@ -1123,6 +1205,19 @@
     const inv = 1 / det.scale;
     const tryList = ranked.slice(0, 5);
     let lastFail = null;
+    const orientRots = [0, 90, 180, 270];
+
+    // 出力は常に帳票の縦長比（横向き撮影でも warp 先で正立・正しい縦横比）
+    function formOutputSize(cornersFull) {
+      const top = edgeLen(cornersFull[0], cornersFull[1]);
+      const left = edgeLen(cornersFull[0], cornersFull[3]);
+      const longEdge = Math.max(top, left);
+      let outH = Math.min(outMaxEdge, Math.max(1100, Math.round(longEdge)));
+      let outW = Math.round(outH * aspect);
+      outW = clamp(outW, 700, outMaxEdge);
+      outH = Math.round(outW / aspect);
+      return { outW, outH };
+    }
 
     for (const cand0 of tryList) {
       let cand = cand0;
@@ -1142,8 +1237,8 @@
         }
       } catch {}
 
-      const corners = cand.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
-      if (!cornersInImage(corners, img.width, img.height)) {
+      const baseCorners = cand.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+      if (!cornersInImage(baseCorners, img.width, img.height)) {
         lastFail = {
           ok: false,
           reason: "out_of_bounds",
@@ -1151,152 +1246,274 @@
           engine,
           method: cand.method,
           sourceUrl: dataUrl,
-          corners,
+          corners: baseCorners,
           elapsedMs: Math.round(nowMs() - t0)
         };
         continue;
       }
 
-      const { width: dw, height: dh } = quadAspect(cand.cornersDet);
-      const srcW = dw * inv;
-      const srcH = dh * inv;
-      let outW;
-      let outH;
-      if (srcW >= srcH) {
-        outW = Math.min(outMaxEdge, Math.max(900, Math.round(srcW)));
-        outH = Math.round(outW / aspect);
-      } else {
-        outH = Math.min(outMaxEdge, Math.max(1100, Math.round(srcH)));
-        outW = Math.round(outH * aspect);
-      }
-      outW = clamp(outW, 700, outMaxEdge);
-      outH = Math.round(outW / aspect);
+      // 四隅対応を 0/90/180/270 で試し、帳票縦横比に近い向きだけ RAW から warp
+      const orientAttempts = [];
+      for (const rot of orientRots) {
+        const corners = orientCorners(baseCorners, rot);
+        if (!cornersInImage(corners, img.width, img.height)) continue;
+        const edgeAspect = documentEdgeAspect(corners);
+        const aspectErr = Math.abs(edgeAspect - aspect) / Math.max(aspect, 1e-6);
+        // 縦横が明らかに逆の向きは warp せず捨てる（文字つぶれ防止）
+        if (aspectErr > 0.38) {
+          orientAttempts.push({
+            rot,
+            skipped: true,
+            reason: "bad_edge_aspect",
+            edgeAspect: Math.round(edgeAspect * 1000) / 1000,
+            aspectErr: Math.round(aspectErr * 1000) / 1000,
+            score: -1
+          });
+          continue;
+        }
 
-      let warped;
-      try {
-        warped = warpPerspective(img, corners, outW, outH);
-      } catch (e) {
+        const { outW, outH } = formOutputSize(corners);
+        let warped;
+        try {
+          warped = warpPerspective(img, corners, outW, outH);
+        } catch (e) {
+          orientAttempts.push({ rot, skipped: true, reason: "warp_failed", score: -1 });
+          continue;
+        }
+
+        let structure = null;
+        let fill = measureWarpedContentFill(warped);
+        let trimMeta = { trimmed: false };
+        let outWw = outW;
+        let outHh = outH;
+        try {
+          const trimmed = trimWarpedToContent(warped, aspect);
+          if (trimmed && trimmed.canvas) {
+            const st2 = validateLedgerStructure(trimmed.canvas, form);
+            const f2 = trimmed.fill || measureWarpedContentFill(trimmed.canvas);
+            const betterTop = (f2.margins?.t ?? 1) + 0.005 < (fill.margins?.t ?? 1);
+            const acceptTrim = trimmed.trimmed && st2.ok && (f2.ok || betterTop);
+            if (acceptTrim) {
+              warped = trimmed.canvas;
+              structure = st2;
+              fill = f2;
+              trimMeta = { trimmed: true, crop: trimmed.crop || null };
+              outWw = warped.width;
+              outHh = warped.height;
+            }
+          }
+        } catch (e) {
+          console.warn("[PaperWarp] trimWarpedToContent failed", e);
+        }
+
+        const scored = scoreUprightLayout(warped, form, edgeAspect, aspect);
+        if (structure) scored.structure = structure;
+        orientAttempts.push({
+          rot,
+          corners,
+          warped,
+          outW: outWw,
+          outH: outHh,
+          fill,
+          trim: trimMeta,
+          ...scored
+        });
+      }
+
+      const scoredOrients = orientAttempts
+        .filter(a => !a.skipped && typeof a.score === "number" && a.score >= 0)
+        .slice()
+        .sort((a, b) => b.score - a.score);
+      const bestOrient = scoredOrients[0] || null;
+      const secondOrient = scoredOrients[1] || null;
+      const margin = bestOrient && secondOrient
+        ? bestOrient.score - secondOrient.score
+        : (bestOrient ? 99 : 0);
+
+      const orientDebug = {
+        attempts: orientAttempts.map(a => ({
+          rot: a.rot,
+          skipped: !!a.skipped,
+          reason: a.reason || null,
+          score: a.score,
+          edgeAspect: a.edgeAspect,
+          aspectErr: a.aspectErr,
+          structureOk: !!(a.structure && a.structure.ok),
+          regionsOk: !!(a.regions && a.regions.ok),
+          fillOk: !!(a.fill && a.fill.ok)
+        })),
+        bestRot: bestOrient ? bestOrient.rot : null,
+        bestScore: bestOrient ? bestOrient.score : null,
+        secondScore: secondOrient ? secondOrient.score : null,
+        margin: Math.round(margin * 10) / 10
+      };
+
+      if (!bestOrient || !bestOrient.warped) {
         lastFail = {
           ok: false,
-          reason: "warp_failed",
-          hint: "補正に失敗しました。もう一度撮ってください。",
+          reason: "orientation_uncertain",
+          hint: hintForReason("orientation_uncertain"),
           engine,
           method: cand.method,
           sourceUrl: dataUrl,
-          corners,
+          corners: baseCorners,
+          meta: { orientation: orientDebug, detectScore: cand.score },
           elapsedMs: Math.round(nowMs() - t0)
         };
         continue;
       }
 
-      let structure = validateLedgerStructure(warped, form);
-      let fill = measureWarpedContentFill(warped);
-      let trimMeta = { trimmed: false };
-      // PAPER_FORM 原点合わせ: 上余白が残る場合は内容へ再クロップ
-      try {
-        const trimmed = trimWarpedToContent(warped, aspect);
-        if (trimmed && trimmed.canvas) {
-          const st2 = validateLedgerStructure(trimmed.canvas, form);
-          const f2 = trimmed.fill || measureWarpedContentFill(trimmed.canvas);
-          const betterTop = (f2.margins?.t ?? 1) + 0.005 < (fill.margins?.t ?? 1);
-          const acceptTrim = trimmed.trimmed && st2.ok && (f2.ok || betterTop);
-          if (acceptTrim) {
-            warped = trimmed.canvas;
-            structure = st2;
-            fill = f2;
-            trimMeta = { trimmed: true, crop: trimmed.crop || null };
-            outW = warped.width;
-            outH = warped.height;
-          }
-        }
-      } catch (e) {
-        console.warn("[PaperWarp] trimWarpedToContent failed", e);
+      // 信頼性が低い / 候補差が小さいときは成功にしない
+      if (bestOrient.score < ORIENT_MIN_SCORE || margin < ORIENT_MIN_MARGIN) {
+        const annotatedLow = await annotateCorners(dataUrl, bestOrient.corners, "#FF9100");
+        const warpedUrlLow = bestOrient.warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: "orientation_uncertain",
+          hint: hintForReason("orientation_uncertain"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotatedLow,
+          warpedUrl: warpedUrlLow,
+          corners: bestOrient.corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            orientation: orientDebug,
+            structure: bestOrient.structure,
+            regions: bestOrient.regions,
+            fill: bestOrient.fill,
+            outW: bestOrient.outW,
+            outH: bestOrient.outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+
+      let warped = bestOrient.warped;
+      let structure = bestOrient.structure;
+      let fill = bestOrient.fill;
+      let regions = bestOrient.regions;
+      let trimMeta = bestOrient.trim || { trimmed: false };
+      let outW = bestOrient.outW;
+      let outH = bestOrient.outH;
+      const corners = bestOrient.corners;
+
+      // 正立後に PAPER_FORM 領域一致を再確認
+      if (!structure || !structure.ok) {
+        const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
+        const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: (structure && structure.reason) || "structure_mismatch",
+          hint: hintForReason((structure && structure.reason) || "structure_mismatch"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            orientation: orientDebug,
+            structure,
+            regions,
+            fill,
+            trim: trimMeta,
+            outW,
+            outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+      if (!fill || !fill.ok) {
+        const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
+        const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: (fill && fill.reason) || "loose_crop",
+          hint: hintForReason((fill && fill.reason) || "loose_crop"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            orientation: orientDebug,
+            structure,
+            regions,
+            fill,
+            trim: trimMeta,
+            outW,
+            outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+      if (!regions || !regions.ok) {
+        const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
+        const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: "regions_mismatch",
+          hint: hintForReason("regions_mismatch"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            orientation: orientDebug,
+            structure,
+            regions,
+            fill,
+            trim: trimMeta,
+            outW,
+            outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
       }
 
       const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
       const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
       const elapsedMs = Math.round(nowMs() - t0);
       const meta = {
-        method: cand.method,
+        method: `${cand.method}+orient${bestOrient.rot}`,
         detectScore: cand.score,
         areaRatio: cand.areaRatio,
         aspect: cand.aspect,
         aspectErr: cand.aspectErr,
+        orientation: orientDebug,
         structure,
         fill,
+        regions,
         trim: trimMeta,
         outW,
         outH,
+        pixelAspect: Math.round((outW / Math.max(outH, 1)) * 10000) / 10000,
         elapsedMs,
         candidateCount: allCands.length,
         rejectNotes: rejectNotes.slice(0, 6)
       };
 
-      // 甘い soft pass は廃止。構造＋余白の両方を満たす候補だけ成功
-      if (!structure.ok) {
-        lastFail = {
-          ok: false,
-          reason: structure.reason,
-          hint: hintForReason(structure.reason),
-          engine,
-          method: cand.method,
-          sourceUrl: dataUrl,
-          annotatedUrl: annotated,
-          warpedUrl,
-          corners,
-          meta,
-          elapsedMs
-        };
-        continue;
-      }
-      if (!fill.ok) {
-        lastFail = {
-          ok: false,
-          reason: fill.reason || "loose_crop",
-          hint: hintForReason(fill.reason || "loose_crop"),
-          engine,
-          method: cand.method,
-          sourceUrl: dataUrl,
-          annotatedUrl: annotated,
-          warpedUrl,
-          corners,
-          meta,
-          elapsedMs
-        };
-        continue;
-      }
-
-      const regions = validatePaperFormRegions(warped, {
-        ...form,
-        group: form.group || { x: 0, y: 0, w: 0.296, h: 0.06 },
-        customer: form.customer || { x: 0.296, y: 0, w: 0.704, h: 0.06 },
-        itemNameX: form.itemNameX,
-        itemNameW: form.itemNameW,
-        itemRowH: form.itemRowH
-      });
-      meta.regions = regions;
-      if (!regions.ok) {
-        lastFail = {
-          ok: false,
-          reason: "regions_mismatch",
-          hint: "客先名などの位置が合いませんでした。紙全体がまっすぐ入るように撮り直してください。",
-          engine,
-          method: cand.method,
-          sourceUrl: dataUrl,
-          annotatedUrl: annotated,
-          warpedUrl,
-          corners,
-          meta,
-          elapsedMs
-        };
-        continue;
-      }
-
       return {
         ok: true,
         dataUrl: warpedUrl,
         engine,
-        method: cand.method,
+        method: meta.method,
         sourceUrl: dataUrl,
         annotatedUrl: annotated,
         warpedUrl,
