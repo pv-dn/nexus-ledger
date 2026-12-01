@@ -302,6 +302,7 @@
   /**
    * 補正後画像の「中身」が端まで詰まっているか。
    * 余白が大きい＝四隅が机を含んだゆるい検出。
+   * 影ノイズだけで top=0 と誤認しないよう、行ごとのインク密度も見る。
    */
   function measureWarpedContentFill(canvas) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -321,38 +322,137 @@
     let maxX = 0;
     let maxY = 0;
     let count = 0;
+    const rowDark = new Float32Array(h);
     for (let y = 0; y < h; y++) {
       const row = y * w;
+      let dark = 0;
       for (let x = 0; x < w; x++) {
         if (gray[row + x] <= thr) {
           count += 1;
+          dark += 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
           if (y > maxY) maxY = y;
         }
       }
+      rowDark[y] = dark / w;
     }
     if (count < w * h * 0.004) {
       return { ok: false, fillRatio: 0, reason: "no_ink", margins: { t: 1, b: 1, l: 1, r: 1 } };
     }
+    // 連続してある程度インクがある帯の開始＝実質的な帳票上端（点ノイズ除外）
+    const rowThr = 0.012;
+    let contentTop = 0;
+    let contentBottom = h - 1;
+    for (let y = 0; y < h; y++) {
+      let run = 0;
+      for (let k = 0; k < Math.min(6, h - y); k++) {
+        if (rowDark[y + k] >= rowThr) run += 1;
+      }
+      if (run >= 4) {
+        contentTop = y;
+        break;
+      }
+    }
+    for (let y = h - 1; y >= 0; y--) {
+      let run = 0;
+      for (let k = 0; k < Math.min(6, y + 1); k++) {
+        if (rowDark[y - k] >= rowThr) run += 1;
+      }
+      if (run >= 4) {
+        contentBottom = y;
+        break;
+      }
+    }
     const margins = {
-      t: minY / h,
-      b: (h - 1 - maxY) / h,
+      t: contentTop / h,
+      b: (h - 1 - contentBottom) / h,
       l: minX / w,
       r: (w - 1 - maxX) / w
     };
-    const fillRatio = ((maxX - minX + 1) * (maxY - minY + 1)) / (w * h);
+    const fillRatio = ((maxX - minX + 1) * (contentBottom - contentTop + 1)) / (w * h);
     const maxMargin = Math.max(margins.t, margins.b, margins.l, margins.r);
-    // 端に大きな余白＝机を含んだ補正（実機で右余白が残るのを弾く）
-    const ok = fillRatio >= 0.80 && maxMargin <= 0.08;
+    // PAPER_FORM は上端＝客先行前提。上余白が大きいと領域が全部ずれる
+    const ok = fillRatio >= 0.80 && maxMargin <= 0.08 && margins.t <= 0.035 && margins.b <= 0.05;
     return {
       ok,
       fillRatio: Math.round(fillRatio * 1000) / 1000,
       maxMargin: Math.round(maxMargin * 1000) / 1000,
       margins,
-      reason: ok ? "fill_ok" : "loose_crop"
+      contentTop,
+      contentBottom,
+      reason: ok ? "fill_ok" : (margins.t > 0.035 ? "top_margin" : "loose_crop")
     };
+  }
+
+  /**
+   * 補正後に帳票内容へ再クロップし、PAPER_FORM 原点を紙の外枠に合わせる。
+   * 余白ゼロが目的ではなく、OCR領域の位置合わせが目的。
+   */
+  function trimWarpedToContent(canvas, targetAspect) {
+    const fill = measureWarpedContentFill(canvas);
+    if (!fill || fill.contentTop == null) return { canvas, fill, trimmed: false };
+    const w = canvas.width;
+    const h = canvas.height;
+    const padX = Math.max(2, Math.round(w * 0.012));
+    const padY = Math.max(2, Math.round(h * 0.012));
+    // contentTop/Bottom は行密度ベース。左右はインク外接
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const id = ctx.getImageData(0, 0, w, h);
+    let sum = 0;
+    const gray = new Uint8ClampedArray(w * h);
+    for (let i = 0, p = 0; i < id.data.length; i += 4, p++) {
+      gray[p] = (id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114) | 0;
+      sum += gray[p];
+    }
+    const mean = sum / Math.max(1, gray.length);
+    const thr = Math.min(165, Math.max(90, mean * 0.78));
+    let minX = w;
+    let maxX = 0;
+    for (let y = fill.contentTop; y <= fill.contentBottom; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        if (gray[row + x] <= thr) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+        }
+      }
+    }
+    if (maxX <= minX) return { canvas, fill, trimmed: false };
+    let x0 = clamp(minX - padX, 0, w - 1);
+    let y0 = clamp(fill.contentTop - padY, 0, h - 1);
+    let x1 = clamp(maxX + padX, 0, w - 1);
+    let y1 = clamp(fill.contentBottom + padY, 0, h - 1);
+    // 目標縦横比に合わせて不足方向を広げる（切りすぎで客先行を落とさない）
+    const aspect = Number(targetAspect) || DEFAULT_ASPECT;
+    let bw = x1 - x0 + 1;
+    let bh = y1 - y0 + 1;
+    const wantW = Math.round(bh * aspect);
+    if (wantW > bw) {
+      const extra = wantW - bw;
+      x0 = clamp(x0 - Math.floor(extra / 2), 0, w - 1);
+      x1 = clamp(x1 + Math.ceil(extra / 2), 0, w - 1);
+      bw = x1 - x0 + 1;
+    } else if (wantW < bw * 0.92) {
+      const wantH = Math.round(bw / aspect);
+      if (wantH > bh) {
+        const extra = wantH - bh;
+        y0 = clamp(y0 - Math.floor(extra / 2), 0, h - 1);
+        y1 = clamp(y1 + Math.ceil(extra / 2), 0, h - 1);
+        bh = y1 - y0 + 1;
+      }
+    }
+    // ほぼ端まで埋まっているならそのまま
+    if (x0 <= 2 && y0 <= 2 && x1 >= w - 3 && y1 >= h - 3) {
+      return { canvas, fill, trimmed: false };
+    }
+    const out = document.createElement("canvas");
+    out.width = Math.max(32, x1 - x0 + 1);
+    out.height = Math.max(32, y1 - y0 + 1);
+    out.getContext("2d").drawImage(canvas, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+    const fill2 = measureWarpedContentFill(out);
+    return { canvas: out, fill: fill2, trimmed: true, crop: { x0, y0, x1, y1 } };
   }
 
   function orderCorners(quad) {
@@ -634,6 +734,7 @@
       case "structure_mismatch":
         return "台帳票以外の四角を拾った可能性があります。紙全体が入るように撮ってください。";
       case "loose_crop":
+      case "top_margin":
         return "紙の外の余白が多く残っています。もう一度、紙全体がはっきり入るように撮ってください。";
       case "not_convex":
       case "no_quad":
@@ -1033,8 +1134,30 @@
         continue;
       }
 
-      const structure = validateLedgerStructure(warped, form);
-      const fill = measureWarpedContentFill(warped);
+      let structure = validateLedgerStructure(warped, form);
+      let fill = measureWarpedContentFill(warped);
+      let trimMeta = { trimmed: false };
+      // PAPER_FORM 原点合わせ: 上余白が残る場合は内容へ再クロップ
+      try {
+        const trimmed = trimWarpedToContent(warped, aspect);
+        if (trimmed && trimmed.canvas) {
+          const st2 = validateLedgerStructure(trimmed.canvas, form);
+          const f2 = trimmed.fill || measureWarpedContentFill(trimmed.canvas);
+          const betterTop = (f2.margins?.t ?? 1) + 0.005 < (fill.margins?.t ?? 1);
+          const acceptTrim = trimmed.trimmed && st2.ok && (f2.ok || betterTop);
+          if (acceptTrim) {
+            warped = trimmed.canvas;
+            structure = st2;
+            fill = f2;
+            trimMeta = { trimmed: true, crop: trimmed.crop || null };
+            outW = warped.width;
+            outH = warped.height;
+          }
+        }
+      } catch (e) {
+        console.warn("[PaperWarp] trimWarpedToContent failed", e);
+      }
+
       const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
       const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
       const elapsedMs = Math.round(nowMs() - t0);
@@ -1046,6 +1169,7 @@
         aspectErr: cand.aspectErr,
         structure,
         fill,
+        trim: trimMeta,
         outW,
         outH,
         elapsedMs,
@@ -1073,8 +1197,8 @@
       if (!fill.ok) {
         lastFail = {
           ok: false,
-          reason: "loose_crop",
-          hint: hintForReason("loose_crop"),
+          reason: fill.reason || "loose_crop",
+          hint: hintForReason(fill.reason || "loose_crop"),
           engine,
           method: cand.method,
           sourceUrl: dataUrl,
