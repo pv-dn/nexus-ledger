@@ -220,6 +220,141 @@
     return quads;
   }
 
+  /**
+   * 罫線・印字（暗い画素）の外接四隅。白机＋白紙で bright-blob が広がりすぎる対策。
+   * 紙の外枠に近い「中身の矩形」を取り、わずかに外へ余白を足す。
+   */
+  function findInkBoundsQuads(gray, w, h) {
+    let sum = 0;
+    for (let i = 0; i < gray.length; i++) sum += gray[i];
+    const mean = sum / Math.max(1, gray.length);
+    const thresholds = [
+      Math.min(150, Math.max(70, mean * 0.62)),
+      Math.min(165, Math.max(80, mean * 0.72)),
+      Math.min(180, Math.max(90, mean * 0.82)),
+      120,
+      140
+    ];
+    const quads = [];
+    const seenKey = {};
+    for (const thr of thresholds) {
+      let minX = w;
+      let minY = h;
+      let maxX = 0;
+      let maxY = 0;
+      let count = 0;
+      // 端のノイズを避けつつ走査
+      for (let y = 2; y < h - 2; y++) {
+        const row = y * w;
+        for (let x = 2; x < w - 2; x++) {
+          if (gray[row + x] <= thr) {
+            count += 1;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      const area = (maxX - minX + 1) * (maxY - minY + 1);
+      if (count < w * h * 0.008 || count > w * h * 0.42) continue;
+      if (area < w * h * 0.18 || area > w * h * 0.96) continue;
+      const bw = maxX - minX;
+      const bh = maxY - minY;
+      if (bw < w * 0.25 || bh < h * 0.25) continue;
+      // 罫線外接から紙端までごく少し外側へ（机を拾わない程度）
+      const padX = Math.max(1, bw * 0.008);
+      const padY = Math.max(1, bh * 0.008);
+      const x0 = clamp(Math.floor(minX - padX), 0, w - 1);
+      const y0 = clamp(Math.floor(minY - padY), 0, h - 1);
+      const x1 = clamp(Math.ceil(maxX + padX), 0, w - 1);
+      const y1 = clamp(Math.ceil(maxY + padY), 0, h - 1);
+      const key = `${x0},${y0},${x1},${y1}`;
+      if (seenKey[key]) continue;
+      seenKey[key] = 1;
+      quads.push([
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1]
+      ]);
+    }
+    return quads;
+  }
+
+  /** 四隅を中心方向へ縮める（追跡枠の外側パッドを撮影後に持ち込みすぎない） */
+  function insetCorners(corners, ratio) {
+    if (!corners || corners.length !== 4) return corners;
+    const r = Math.max(0, Math.min(0.2, Number(ratio) || 0));
+    if (r <= 0) return corners.map(p => [p[0], p[1]]);
+    let cx = 0;
+    let cy = 0;
+    for (const p of corners) {
+      cx += p[0];
+      cy += p[1];
+    }
+    cx /= 4;
+    cy /= 4;
+    const s = 1 - r;
+    return corners.map(p => [cx + (p[0] - cx) * s, cy + (p[1] - cy) * s]);
+  }
+
+  /**
+   * 補正後画像の「中身」が端まで詰まっているか。
+   * 余白が大きい＝四隅が机を含んだゆるい検出。
+   */
+  function measureWarpedContentFill(canvas) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const w = canvas.width;
+    const h = canvas.height;
+    const id = ctx.getImageData(0, 0, w, h);
+    const gray = new Uint8ClampedArray(w * h);
+    let sum = 0;
+    for (let i = 0, p = 0; i < id.data.length; i += 4, p++) {
+      gray[p] = (id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114) | 0;
+      sum += gray[p];
+    }
+    const mean = sum / Math.max(1, gray.length);
+    const thr = Math.min(165, Math.max(90, mean * 0.78));
+    let minX = w;
+    let minY = h;
+    let maxX = 0;
+    let maxY = 0;
+    let count = 0;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        if (gray[row + x] <= thr) {
+          count += 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (count < w * h * 0.004) {
+      return { ok: false, fillRatio: 0, reason: "no_ink", margins: { t: 1, b: 1, l: 1, r: 1 } };
+    }
+    const margins = {
+      t: minY / h,
+      b: (h - 1 - maxY) / h,
+      l: minX / w,
+      r: (w - 1 - maxX) / w
+    };
+    const fillRatio = ((maxX - minX + 1) * (maxY - minY + 1)) / (w * h);
+    const maxMargin = Math.max(margins.t, margins.b, margins.l, margins.r);
+    // 端に大きな余白＝机を含んだ補正（実機で右余白が残るのを弾く）
+    const ok = fillRatio >= 0.80 && maxMargin <= 0.08;
+    return {
+      ok,
+      fillRatio: Math.round(fillRatio * 1000) / 1000,
+      maxMargin: Math.round(maxMargin * 1000) / 1000,
+      margins,
+      reason: ok ? "fill_ok" : "loose_crop"
+    };
+  }
+
   function orderCorners(quad) {
     // 左上, 右上, 右下, 左下
     const pts = quad.map(p => ({ x: p[0], y: p[1] }));
@@ -498,6 +633,8 @@
       case "bad_aspect":
       case "structure_mismatch":
         return "台帳票以外の四角を拾った可能性があります。紙全体が入るように撮ってください。";
+      case "loose_crop":
+        return "紙の外の余白が多く残っています。もう一度、紙全体がはっきり入るように撮ってください。";
       case "not_convex":
       case "no_quad":
         return "紙を自動で特定できませんでした。四隅が見える位置から、もう一度撮ってください。";
@@ -537,8 +674,13 @@
   }
 
   function collectNativeCandidates(blurred, w, h, methodPrefix, opts) {
-    const quads = findPaperQuadsFromBrightBlob(blurred, w, h, opts);
-    return quads.map(q => ({ method: methodPrefix || "native-blob", cornersDet: orderCorners(q) }));
+    const prefix = methodPrefix || "native";
+    const out = [];
+    const bright = findPaperQuadsFromBrightBlob(blurred, w, h, opts);
+    for (const q of bright) out.push({ method: `${prefix}-blob`, cornersDet: orderCorners(q) });
+    const ink = findInkBoundsQuads(blurred, w, h);
+    for (const q of ink) out.push({ method: `${prefix}-ink`, cornersDet: orderCorners(q) });
+    return out;
   }
 
   function ensureOpenCv(timeoutMs) {
@@ -627,8 +769,8 @@
     return new ImageData(data, w, h);
   }
 
-  function pickBestCandidate(cands, frameW, frameH, targetAspect, mode) {
-    let best = null;
+  function rankCandidates(cands, frameW, frameH, targetAspect, mode) {
+    const ranked = [];
     const rejectNotes = [];
     for (const c of cands) {
       if (!c || !c.cornersDet || c.cornersDet.length !== 4) continue;
@@ -638,20 +780,53 @@
         if (rejectNotes.length < 8) rejectNotes.push(`${c.method}:${scored.reason}`);
         continue;
       }
-      // 罫線由来はわずかに加点（台帳らしさ）
+      // 罫線・インク外接を優先（白机で広がる bright-blob より実紙に近い）
       let bonus = 0;
+      if (c.method && c.method.indexOf("ink") >= 0) bonus += 18;
       if (c.method && c.method.indexOf("grid") >= 0) bonus += 4;
       if (c.method && c.method.indexOf("contour") >= 0) bonus += 2;
-      const row = { method: c.method, cornersDet: ordered, ...scored, score: scored.score + bonus };
-      if (
-        !best ||
-        row.aspectErr < (best.aspectErr ?? 9) - 0.01 ||
-        (Math.abs(row.aspectErr - (best.aspectErr ?? 9)) <= 0.01 && row.score > best.score)
-      ) {
-        best = row;
+      if (c.method && c.method.indexOf("prior-seed") >= 0) bonus -= 10;
+      if (c.method && c.method.indexOf("blob") >= 0) bonus -= 8;
+      ranked.push({ method: c.method, cornersDet: ordered, ...scored, score: scored.score + bonus });
+    }
+    // 面積アスペクト優先だと机込みの大きな矩形が勝つので、スコア（インク加点込み）優先
+    ranked.sort((a, b) => b.score - a.score);
+    return { ranked, best: ranked[0] || null, rejectNotes };
+  }
+
+  /** 候補四角形の内側で罫線外接に締め直す */
+  function refineCornersToInk(gray, w, h, cornersDet) {
+    if (!cornersDet || cornersDet.length !== 4) return null;
+    const xs = cornersDet.map(p => p[0]);
+    const ys = cornersDet.map(p => p[1]);
+    const x0 = clamp(Math.floor(Math.min(...xs)), 0, w - 1);
+    const y0 = clamp(Math.floor(Math.min(...ys)), 0, h - 1);
+    const x1 = clamp(Math.ceil(Math.max(...xs)), 0, w - 1);
+    const y1 = clamp(Math.ceil(Math.max(...ys)), 0, h - 1);
+    const rw = Math.max(8, x1 - x0);
+    const rh = Math.max(8, y1 - y0);
+    const roi = new Uint8ClampedArray(rw * rh);
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) roi[y * rw + x] = gray[(y0 + y) * w + (x0 + x)];
+    }
+    const inkQuads = findInkBoundsQuads(roi, rw, rh);
+    if (!inkQuads.length) return null;
+    // 最大のインク外接を採用
+    let bestQ = inkQuads[0];
+    let bestA = 0;
+    for (const q of inkQuads) {
+      const a = Math.abs((q[2][0] - q[0][0]) * (q[2][1] - q[0][1]));
+      if (a > bestA) {
+        bestA = a;
+        bestQ = q;
       }
     }
-    return { best, rejectNotes };
+    const mapped = orderCorners(bestQ.map(p => [p[0] + x0, p[1] + y0]));
+    return mapped;
+  }
+
+  function pickBestCandidate(cands, frameW, frameH, targetAspect, mode) {
+    return rankCandidates(cands, frameW, frameH, targetAspect, mode);
   }
 
   function cornersInImage(corners, w, h) {
@@ -694,21 +869,22 @@
     const det = toGrayImageData(img, detectMaxEdge);
     const blurred = boxBlurGray(det.gray, det.w, det.h, 1);
     const allCands = [];
-    allCands.push(...collectNativeCandidates(blurred, det.w, det.h, "native-blob"));
+    allCands.push(...collectNativeCandidates(blurred, det.w, det.h, "native"));
     // 机と紙の明暗差が弱い実紙向け（検出用の前処理のみ）
     try {
       const boosted = localContrastGray(blurred, det.w, det.h);
-      allCands.push(...collectNativeCandidates(boosted, det.w, det.h, "native-localcontrast", { loose: true }));
+      allCands.push(...collectNativeCandidates(boosted, det.w, det.h, "native-lc", { loose: true }));
     } catch {}
-    // リアルタイムで掴んでいた四隅を種に（撮影瞬間の露出差に強くする）
+    // リアルタイムで掴んでいた四隅を種に（外側パッドは少し縮めてから）
     const prior = opts && Array.isArray(opts.priorCorners) ? opts.priorCorners : null;
     if (prior && prior.length === 4) {
       try {
-        const scaled = prior.map(p => [p[0] * det.scale, p[1] * det.scale]);
+        const tightened = insetCorners(prior, 0.045);
+        const scaled = tightened.map(p => [p[0] * det.scale, p[1] * det.scale]);
         allCands.push({ method: "prior-seed", cornersDet: orderCorners(scaled) });
         const xs = scaled.map(p => p[0]);
         const ys = scaled.map(p => p[1]);
-        const pad = Math.max(det.w, det.h) * 0.16;
+        const pad = Math.max(det.w, det.h) * 0.12;
         const x0 = Math.max(0, Math.floor(Math.min(...xs) - pad));
         const y0 = Math.max(0, Math.floor(Math.min(...ys) - pad));
         const x1 = Math.min(det.w, Math.ceil(Math.max(...xs) + pad));
@@ -764,7 +940,7 @@
       }
     }
 
-    const { best, rejectNotes } = pickBestCandidate(allCands, det.w, det.h, aspect);
+    const { ranked, best, rejectNotes } = rankCandidates(allCands, det.w, det.h, aspect);
     const engine = best && String(best.method || "").indexOf("opencv") === 0
       ? "opencv"
       : (best ? "native" : (opencvUsed ? "opencv+native" : "native"));
@@ -789,80 +965,133 @@
     }
 
     const inv = 1 / det.scale;
-    const corners = best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
-    if (!cornersInImage(corners, img.width, img.height)) {
-      return {
-        ok: false,
-        reason: "out_of_bounds",
-        hint: hintForReason("out_of_bounds"),
-        engine,
-        method: best.method,
-        sourceUrl: dataUrl,
-        corners,
-        elapsedMs: Math.round(nowMs() - t0)
-      };
-    }
+    const tryList = ranked.slice(0, 5);
+    let lastFail = null;
 
-    const { width: dw, height: dh } = quadAspect(best.cornersDet);
-    const srcW = dw * inv;
-    const srcH = dh * inv;
-    let outW;
-    let outH;
-    if (srcW >= srcH) {
-      outW = Math.min(outMaxEdge, Math.max(900, Math.round(srcW)));
+    for (const cand0 of tryList) {
+      let cand = cand0;
+      try {
+        const refined = refineCornersToInk(blurred, det.w, det.h, cand0.cornersDet);
+        if (refined) {
+          const scored = scoreQuad(refined, det.w, det.h, aspect);
+          if (scored.score > 0) {
+            cand = {
+              ...cand0,
+              method: `${cand0.method}+inkrefine`,
+              cornersDet: refined,
+              ...scored,
+              score: scored.score + 12
+            };
+          }
+        }
+      } catch {}
+
+      const corners = cand.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+      if (!cornersInImage(corners, img.width, img.height)) {
+        lastFail = {
+          ok: false,
+          reason: "out_of_bounds",
+          hint: hintForReason("out_of_bounds"),
+          engine,
+          method: cand.method,
+          sourceUrl: dataUrl,
+          corners,
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+
+      const { width: dw, height: dh } = quadAspect(cand.cornersDet);
+      const srcW = dw * inv;
+      const srcH = dh * inv;
+      let outW;
+      let outH;
+      if (srcW >= srcH) {
+        outW = Math.min(outMaxEdge, Math.max(900, Math.round(srcW)));
+        outH = Math.round(outW / aspect);
+      } else {
+        outH = Math.min(outMaxEdge, Math.max(1100, Math.round(srcH)));
+        outW = Math.round(outH * aspect);
+      }
+      outW = clamp(outW, 700, outMaxEdge);
       outH = Math.round(outW / aspect);
-    } else {
-      outH = Math.min(outMaxEdge, Math.max(1100, Math.round(srcH)));
-      outW = Math.round(outH * aspect);
-    }
-    outW = clamp(outW, 700, outMaxEdge);
-    outH = Math.round(outW / aspect);
 
-    let warped;
-    try {
-      // OCR用: 元画像から透視変換（検出用のCLAHE等は掛けない）
-      warped = warpPerspective(img, corners, outW, outH);
-    } catch (e) {
-      return {
-        ok: false,
-        reason: "warp_failed",
-        hint: "補正に失敗しました。もう一度撮ってください。",
-        engine,
-        method: best.method,
-        sourceUrl: dataUrl,
-        corners,
-        elapsedMs: Math.round(nowMs() - t0)
+      let warped;
+      try {
+        warped = warpPerspective(img, corners, outW, outH);
+      } catch (e) {
+        lastFail = {
+          ok: false,
+          reason: "warp_failed",
+          hint: "補正に失敗しました。もう一度撮ってください。",
+          engine,
+          method: cand.method,
+          sourceUrl: dataUrl,
+          corners,
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+
+      const structure = validateLedgerStructure(warped, form);
+      const fill = measureWarpedContentFill(warped);
+      const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
+      const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
+      const elapsedMs = Math.round(nowMs() - t0);
+      const meta = {
+        method: cand.method,
+        detectScore: cand.score,
+        areaRatio: cand.areaRatio,
+        aspect: cand.aspect,
+        aspectErr: cand.aspectErr,
+        structure,
+        fill,
+        outW,
+        outH,
+        elapsedMs,
+        candidateCount: allCands.length,
+        rejectNotes: rejectNotes.slice(0, 6)
       };
-    }
 
-    let structure = validateLedgerStructure(warped, form);
-    if (!structure.ok && (best.aspectErr ?? 1) <= 0.12) {
-      structure = { ...structure, ok: true, reason: "structure_soft_pass", softPass: true };
-    }
-    const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
-    const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
-    const elapsedMs = Math.round(nowMs() - t0);
-    const meta = {
-      method: best.method,
-      detectScore: best.score,
-      areaRatio: best.areaRatio,
-      aspect: best.aspect,
-      aspectErr: best.aspectErr,
-      structure,
-      outW,
-      outH,
-      elapsedMs,
-      candidateCount: allCands.length,
-      rejectNotes: rejectNotes.slice(0, 6)
-    };
+      // 甘い soft pass は廃止。構造＋余白の両方を満たす候補だけ成功
+      if (!structure.ok) {
+        lastFail = {
+          ok: false,
+          reason: structure.reason,
+          hint: hintForReason(structure.reason),
+          engine,
+          method: cand.method,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta,
+          elapsedMs
+        };
+        continue;
+      }
+      if (!fill.ok) {
+        lastFail = {
+          ok: false,
+          reason: "loose_crop",
+          hint: hintForReason("loose_crop"),
+          engine,
+          method: cand.method,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotated,
+          warpedUrl,
+          corners,
+          meta,
+          elapsedMs
+        };
+        continue;
+      }
 
-    if (!structure.ok) {
       return {
-        ok: false,
-        reason: structure.reason,
-        hint: hintForReason(structure.reason),
+        ok: true,
+        dataUrl: warpedUrl,
         engine,
-        method: best.method,
+        method: cand.method,
         sourceUrl: dataUrl,
         annotatedUrl: annotated,
         warpedUrl,
@@ -872,17 +1101,13 @@
       };
     }
 
-    return {
-      ok: true,
-      dataUrl: warpedUrl,
+    return lastFail || {
+      ok: false,
+      reason: "no_quad",
+      hint: hintForReason("no_quad"),
       engine,
-      method: best.method,
       sourceUrl: dataUrl,
-      annotatedUrl: annotated,
-      warpedUrl,
-      corners,
-      meta,
-      elapsedMs
+      elapsedMs: Math.round(nowMs() - t0)
     };
   }
 
