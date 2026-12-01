@@ -160,20 +160,24 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 /* 撮影画面は縦横どちらでも紙全体が見えるよう全画面寄り */
 .paper-scan-overlay.camera-open{padding:0;background:#111;align-items:stretch;justify-content:stretch}
 .paper-scan-panel.camera-mode{width:100%;max-width:none;height:100%;max-height:none;border-radius:0;padding:0;display:flex;flex-direction:column;background:#111;color:#fff;box-shadow:none;overflow:hidden}
-.paper-scan-panel.camera-mode .paper-scan-cam-top{flex:0 0 auto;padding:10px 14px 8px;background:rgba(0,0,0,.55)}
+.paper-scan-panel.camera-mode .paper-scan-cam-top{flex:0 0 auto;display:flex;align-items:flex-start;gap:10px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top,0px));background:rgba(0,0,0,.72);z-index:2}
 .paper-scan-panel.camera-mode .paper-scan-cam-top h3{font-size:16px;margin:0 0 4px;color:#fff}
 .paper-scan-panel.camera-mode .paper-scan-cam-top p{font-size:12px;color:#cfe6f7;margin:0;line-height:1.45}
+.paper-scan-panel.camera-mode .paper-scan-cam-copy{flex:1;min-width:0}
+.paper-scan-btn-back{flex:0 0 auto;min-width:96px;min-height:48px;padding:10px 14px;border:2px solid rgba(255,255,255,.55);border-radius:10px;background:rgba(255,255,255,.16);color:#fff;font-size:16px;font-weight:800;font-family:inherit;cursor:pointer}
+.paper-scan-btn-back:active{transform:scale(.97)}
 .paper-scan-panel.camera-mode .paper-scan-video-wrap{flex:1 1 auto;min-height:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000}
 .paper-scan-panel.camera-mode .paper-scan-video{width:100%;height:100%;max-height:none;object-fit:contain;background:#000}
 .paper-scan-panel.camera-mode .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;line-height:1.4;text-align:center}
-.paper-scan-panel.camera-mode .paper-scan-actions{flex:0 0 auto;margin:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));justify-content:center;gap:10px;background:rgba(0,0,0,.72);border-top:1px solid rgba(255,255,255,.12)}
-.paper-scan-panel.camera-mode .paper-scan-actions .btn{min-height:48px;padding:12px 16px;font-size:15px;font-weight:700}
-.paper-scan-panel.camera-mode .paper-scan-actions .btn-primary{min-width:min(240px,46vw);font-size:18px;padding:14px 20px}
+.paper-scan-panel.camera-mode .paper-scan-actions{flex:0 0 auto;margin:0;padding:12px 12px calc(14px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(0,0,0,.82);border-top:1px solid rgba(255,255,255,.14);z-index:2}
+.paper-scan-btn-file{flex:0 0 auto;min-height:52px;padding:10px 12px;border:1px solid rgba(255,255,255,.35);border-radius:10px;background:rgba(255,255,255,.12);color:#fff;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;max-width:34vw;line-height:1.25}
+.paper-scan-btn-shutter{flex:1 1 auto;min-height:64px;padding:14px 18px;border:none;border-radius:14px;background:#0288D1;color:#fff;font-size:22px;font-weight:900;font-family:inherit;cursor:pointer;box-shadow:0 4px 16px rgba(2,136,209,.45)}
+.paper-scan-btn-shutter:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.paper-scan-btn-shutter:active:not(:disabled){transform:scale(.98)}
 @media(orientation:landscape){
-  .paper-scan-panel.camera-mode{flex-direction:row;flex-wrap:wrap}
-  .paper-scan-panel.camera-mode .paper-scan-cam-top{width:100%;order:1}
-  .paper-scan-panel.camera-mode .paper-scan-video-wrap{order:2;flex:1 1 auto;width:auto;min-width:0}
-  .paper-scan-panel.camera-mode .paper-scan-actions{order:3;width:100%;flex-wrap:nowrap}
+  .paper-scan-panel.camera-mode .paper-scan-cam-top{padding:8px 12px}
+  .paper-scan-panel.camera-mode .paper-scan-actions{padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px))}
+  .paper-scan-btn-shutter{min-height:56px;font-size:20px}
 }
 .paper-scan-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media(max-width:800px){.paper-scan-grid{grid-template-columns:1fr}}
@@ -419,7 +423,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v74";
+const APP_BUILD = "20261201-v75";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -502,7 +506,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=74", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=75", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2078,17 +2082,19 @@ function renderPaperScanModal() {
     <div class="paper-scan-overlay camera-open" id="paper-scan-overlay">
       <div class="paper-scan-panel camera-mode" role="dialog" aria-label="紙台帳を撮影">
         <div class="paper-scan-cam-top">
-          <h3>紙の点数を撮影</h3>
-          <p>${custHint}</p>
+          <button type="button" class="paper-scan-btn-back" id="paper-scan-cancel" aria-label="前の画面に戻る">← 戻る</button>
+          <div class="paper-scan-cam-copy">
+            <h3>紙の点数を撮影</h3>
+            <p>${custHint}</p>
+          </div>
         </div>
         <div class="paper-scan-video-wrap">
           <video id="paper-scan-video" class="paper-scan-video" playsinline muted autoplay></video>
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "縦でも横でもOK。紙全体が入るように合わせて「シャッター」"}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "縦でも横でもOK。紙全体が入るように合わせて下の「シャッター」"}</div>
         </div>
         <div class="paper-scan-actions">
-          <button type="button" class="btn btn-ghost" id="paper-scan-cancel" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.25)">キャンセル</button>
-          <button type="button" class="btn btn-ghost" id="paper-scan-pick-file" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.25)">画像ファイルから選ぶ</button>
-          <button type="button" class="btn btn-primary" id="paper-scan-shutter" ${ps.camError ? "disabled" : ""}>シャッター</button>
+          <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
+          <button type="button" class="paper-scan-btn-shutter" id="paper-scan-shutter" ${ps.camError ? "disabled" : ""}>シャッター</button>
         </div>
       </div>
     </div>`;
