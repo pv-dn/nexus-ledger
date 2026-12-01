@@ -17,11 +17,14 @@
   const SMOOTH = 0.28;
   /** 探索ロスト後も最後の枠を薄く残す（厳密ロック不要の安心感） */
   const GHOST_MS = 5000;
-  const INTERVAL_MIN = 70;
-  const INTERVAL_MAX = 220;
-  const INTERVAL_START = 100;
+  // ライブ映像を優先: 検出は低頻度・低解像度（端末負荷で自動でさらに間引く）
+  const INTERVAL_MIN = 160;
+  const INTERVAL_MAX = 480;
+  const INTERVAL_START = 220;
   /** 追跡中でも定期的に全画面探索して再アンカー */
-  const REANCHOR_EVERY = 8;
+  const REANCHOR_EVERY = 14;
+  const TRACK_MAX_EDGE = 320;
+  const SEARCH_MAX_EDGE = 400;
 
   let running = false;
   let wantRun = false;
@@ -52,12 +55,17 @@
     searches: 0,
     lastDetectMs: 0,
     avgDetectMs: 0,
+    detectFps: 0,
+    previewFps: 0,
     effFps: 0,
     intervalMs: INTERVAL_START,
     status: "searching",
     mode: "search"
   };
   let detectTimes = [];
+  let previewFrameCount = 0;
+  let detectFrameCount = 0;
+  let fpsWindowStart = 0;
   let onUpdate = null;
   let visibilityHandler = null;
   let pagehideHandler = null;
@@ -161,9 +169,9 @@
       debugEl.textContent = [
         `status=${status}`,
         `mode=${stats.mode}`,
-        `detect=${stats.lastDetectMs}ms avg=${stats.avgDetectMs}ms`,
-        `interval=${stats.intervalMs}ms`,
-        `eff=${stats.effFps.toFixed(1)}fps`,
+        `prev=${stats.previewFps}fps`,
+        `det=${stats.detectFps}fps ${stats.lastDetectMs}ms`,
+        `avg=${stats.avgDetectMs}ms int=${stats.intervalMs}ms`,
         `hit=${stats.hits}/${stats.detects}`,
         `trk=${stats.tracks} src=${stats.searches}`
       ].join(" · ");
@@ -184,10 +192,27 @@
   }
 
   function adaptInterval(detectMs) {
-    if (detectMs > 90) intervalMs = Math.min(INTERVAL_MAX, intervalMs + 20);
-    else if (detectMs > 60) intervalMs = Math.min(INTERVAL_MAX, intervalMs + 8);
-    else if (detectMs < 35) intervalMs = Math.max(INTERVAL_MIN, intervalMs - 8);
-    else if (detectMs < 50) intervalMs = Math.max(INTERVAL_MIN, intervalMs - 3);
+    // 重い端末では検出を大きく間引き、映像の滑らかさを優先
+    if (detectMs > 120) intervalMs = Math.min(INTERVAL_MAX, intervalMs + 40);
+    else if (detectMs > 80) intervalMs = Math.min(INTERVAL_MAX, intervalMs + 24);
+    else if (detectMs > 55) intervalMs = Math.min(INTERVAL_MAX, intervalMs + 12);
+    else if (detectMs < 25) intervalMs = Math.max(INTERVAL_MIN, intervalMs - 8);
+    else if (detectMs < 40) intervalMs = Math.max(INTERVAL_MIN, intervalMs - 4);
+  }
+
+  function tickFpsCounters(kind) {
+    const t = nowMs();
+    if (!fpsWindowStart) fpsWindowStart = t;
+    if (kind === "preview") previewFrameCount += 1;
+    if (kind === "detect") detectFrameCount += 1;
+    const elapsed = t - fpsWindowStart;
+    if (elapsed >= 1000) {
+      stats.previewFps = Math.round((previewFrameCount * 1000) / elapsed);
+      stats.detectFps = Math.round((detectFrameCount * 1000) / elapsed);
+      previewFrameCount = 0;
+      detectFrameCount = 0;
+      fpsWindowStart = t;
+    }
   }
 
   function applyDetectResult(res) {
@@ -274,26 +299,28 @@
       if (!forceSearch) {
         res = detect(video, {
           aspect,
-          maxEdge: 420,
+          maxEdge: TRACK_MAX_EDGE,
           mode: "track",
           priorCorners: prior
         });
-        // 追跡失敗時は同フレームで探索にフォールバック
+        // 追跡失敗時のみ探索（同フレーム二重検出は負荷が高いので条件付き）
         if (!res || !res.ok) {
-          res = detect(video, { aspect, maxEdge: 520, mode: "search" });
+          res = detect(video, { aspect, maxEdge: SEARCH_MAX_EDGE, mode: "search" });
           framesSinceReanchor = 0;
         }
       } else {
         res = detect(video, {
           aspect,
-          maxEdge: 520,
+          maxEdge: SEARCH_MAX_EDGE,
           mode: "search",
           priorCorners: prior || undefined
         });
         framesSinceReanchor = 0;
       }
+      tickFpsCounters("detect");
       applyDetectResult(res || { ok: false, elapsedMs: Math.round(nowMs() - t0) });
     } catch (e) {
+      tickFpsCounters("detect");
       applyDetectResult({ ok: false, elapsedMs: Math.round(nowMs() - t0), reason: "error" });
     } finally {
       detecting = false;
@@ -306,35 +333,36 @@
     rafId = requestAnimationFrame(loop);
     if (!wantRun) return;
     if (document.visibilityState === "hidden") return;
+    tickFpsCounters("preview");
     const t = typeof ts === "number" ? ts : nowMs();
-    if (t - lastTickAt < intervalMs) {
-      if (status === "stale" || status === "live") {
-        if (missSince && (nowMs() - missSince) >= TRACK_LOST_MS) {
-          const hold = smoothCorners || (trackAnchor && trackAnchor.corners) || (lastLive && lastLive.corners);
-          if (hold) {
-            ghostCorners = hold.map(p => [p[0], p[1]]);
-            ghostUntil = nowMs() + GHOST_MS;
-          }
-          trackMode = false;
-          trackAnchor = null;
-          lastLive = null;
-          smoothCorners = null;
-          missSince = 0;
-          status = "searching";
-          if (ghostCorners) paintFrame(ghostCorners, "stale");
-          else paintFrame(null, "searching");
-          updateDebug();
-        } else if (smoothCorners || (trackAnchor && trackAnchor.corners)) {
-          layoutTrackToVideo();
+    // 枠の追従表示は毎フレーム更新（検出より軽量）
+    if (status === "stale" || status === "live") {
+      if (missSince && (nowMs() - missSince) >= TRACK_LOST_MS) {
+        const hold = smoothCorners || (trackAnchor && trackAnchor.corners) || (lastLive && lastLive.corners);
+        if (hold) {
+          ghostCorners = hold.map(p => [p[0], p[1]]);
+          ghostUntil = nowMs() + GHOST_MS;
         }
-      } else if (status === "searching" && ghostCorners && nowMs() < ghostUntil) {
+        trackMode = false;
+        trackAnchor = null;
+        lastLive = null;
+        smoothCorners = null;
+        missSince = 0;
+        status = "searching";
+        if (ghostCorners) paintFrame(ghostCorners, "stale");
+        else paintFrame(null, "searching");
+        updateDebug();
+      } else if (smoothCorners || (trackAnchor && trackAnchor.corners)) {
         layoutTrackToVideo();
-      } else if (status === "searching" && ghostCorners && nowMs() >= ghostUntil) {
-        ghostCorners = null;
-        paintFrame(null, "searching");
       }
-      return;
+    } else if (status === "searching" && ghostCorners && nowMs() < ghostUntil) {
+      layoutTrackToVideo();
+    } else if (status === "searching" && ghostCorners && nowMs() >= ghostUntil) {
+      ghostCorners = null;
+      paintFrame(null, "searching");
     }
+    if (detecting) return;
+    if (t - lastTickAt < intervalMs) return;
     const before = nowMs();
     runDetect();
     const dt = Math.max(1, nowMs() - before);
@@ -420,12 +448,17 @@
       searches: 0,
       lastDetectMs: 0,
       avgDetectMs: 0,
+      detectFps: 0,
+      previewFps: 0,
       effFps: 0,
       intervalMs: INTERVAL_START,
       status: "searching",
       mode: "search"
     };
     detectTimes = [];
+    previewFrameCount = 0;
+    detectFrameCount = 0;
+    fpsWindowStart = 0;
     ensureOverlay();
     paintFrame(null, "searching");
     bindLifecycle();

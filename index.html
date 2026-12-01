@@ -490,7 +490,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v98-tap-focus";
+const APP_BUILD = "20261201-v99-smooth-live";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -580,7 +580,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=98", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=99", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2478,11 +2478,9 @@ async function startPaperScanCamera() {
     render();
     return;
   }
-  // 読み取り部品を先に取りにいく（初回はネットが必要）
-  ensureTesseract().catch(() => {});
+  // ライブは軽めの解像度を優先（カクつき防止）。OCR用の高画質はシャッター時に分離取得
   const tries = [
-    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } },
-    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1440 } } },
+    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } },
     { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } },
     { audio: false, video: { facingMode: "environment" } },
     { audio: false, video: true }
@@ -2504,28 +2502,16 @@ async function startPaperScanCamera() {
     render();
     return;
   }
-  // 端末が許す最大解像度へ引き上げ＋可能なら連続AF
+  // 最大解像度への強制引き上げはしない（ライブが重くなる）。連続AFだけ軽く有効化
   try {
     const track = _paperScanStream.getVideoTracks && _paperScanStream.getVideoTracks()[0];
     const caps = track && track.getCapabilities ? track.getCapabilities() : null;
-    if (track && caps) {
-      const adv = {};
-      if (caps.width && caps.height && caps.width.max && caps.height.max) {
-        adv.width = { ideal: caps.width.max };
-        adv.height = { ideal: caps.height.max };
-      }
-      const modes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
-      if (modes.includes("continuous")) adv.focusMode = "continuous";
-      else if (modes.includes("single-shot")) adv.focusMode = "single-shot";
-      if (Object.keys(adv).length) {
-        await track.applyConstraints(Object.keys(adv).some(k => k === "focusMode")
-          ? { width: adv.width, height: adv.height, advanced: [{ focusMode: adv.focusMode }] }
-          : { width: adv.width, height: adv.height }
-        ).catch(() => {});
-      }
+    const modes = caps && Array.isArray(caps.focusMode) ? caps.focusMode : [];
+    if (track && modes.includes("continuous")) {
+      await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
     }
   } catch (e) {
-    console.warn("max resolution / focus applyConstraints skipped", e);
+    console.warn("focusMode applyConstraints skipped", e);
   }
   const video = document.getElementById("paper-scan-video");
   if (video) {
@@ -2548,6 +2534,56 @@ function captureFullFrameFromVideo(video) {
   canvas.height = video.videoHeight;
   canvas.getContext("2d").drawImage(video, 0, 0);
   return canvas.toDataURL("image/jpeg", 0.95);
+}
+
+/** ライブ映像は軽く、撮影だけ高画質（可能なら ImageCapture。待ち時間の長い解像度切替はしない） */
+async function captureAssistStillDataUrl(video) {
+  const track = _paperScanStream && _paperScanStream.getVideoTracks && _paperScanStream.getVideoTracks()[0];
+  const videoMeta = {
+    videoW: video && video.videoWidth,
+    videoH: video && video.videoHeight
+  };
+  if (track && typeof ImageCapture !== "undefined") {
+    try {
+      const ic = new ImageCapture(track);
+      if (ic && typeof ic.takePhoto === "function") {
+        const blob = await Promise.race([
+          ic.takePhoto(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("takePhoto-timeout")), 2500))
+        ]);
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl) {
+          // 静止画の実寸
+          const img = await loadImageFromUrl(dataUrl);
+          return {
+            dataUrl,
+            captureMeta: {
+              ...videoMeta,
+              stillW: img.width,
+              stillH: img.height,
+              stillSource: "imageCapture"
+            }
+          };
+        }
+      }
+    } catch (e) {
+      console.warn("[PaperScan] ImageCapture.takePhoto fallback to video frame", e);
+    }
+  }
+  return {
+    dataUrl: captureFullFrameFromVideo(video),
+    captureMeta: {
+      ...videoMeta,
+      stillW: videoMeta.videoW,
+      stillH: videoMeta.videoH,
+      stillSource: "videoFrame"
+    }
+  };
 }
 
 /** object-fit:contain の映像上のタップ → 正規化座標(0..1) */
@@ -2622,35 +2658,38 @@ async function requestPaperScanTapFocus(clientX, clientY) {
     }
   };
 
-  try {
-    if (canPoi && (canSingle || canCont || modes.length)) {
-      await track.applyConstraints({
-        advanced: [{
-          pointsOfInterest: [{ x: pt.x, y: pt.y }],
-          focusMode: canSingle ? "single-shot" : (canCont ? "continuous" : modes[0])
-        }]
-      });
-      setHint("タップ位置にピント合わせ中…合ったらシャッター");
-      return { ok: true, mode: "pointsOfInterest", x: pt.x, y: pt.y };
+  // applyConstraints は映像パイプを一瞬止めることがあるので、UIスレッドを待たせず短時間で投げる
+  const applyFocus = async () => {
+    try {
+      if (canPoi && (canSingle || canCont || modes.length)) {
+        await track.applyConstraints({
+          advanced: [{
+            pointsOfInterest: [{ x: pt.x, y: pt.y }],
+            focusMode: canSingle ? "single-shot" : (canCont ? "continuous" : modes[0])
+          }]
+        });
+        setHint("タップ位置にピント合わせ中…合ったらシャッター");
+        return { ok: true, mode: "pointsOfInterest", x: pt.x, y: pt.y };
+      }
+      if (canSingle) {
+        await track.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
+        setHint("ピントを合わせ直しています…合ったらシャッター");
+        return { ok: true, mode: "single-shot" };
+      }
+      if (canCont) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        setHint("ピントを合わせ直しています…合ったらシャッター");
+        return { ok: true, mode: "continuous-refresh" };
+      }
+      setHint("この端末はタップAF非対応です。台帳に寄ってピントが合う位置で撮ってください");
+      return { ok: false, reason: "unsupported" };
+    } catch (e) {
+      console.warn("[PaperScan] tap focus failed", e);
+      setHint("ピント操作に失敗しました。少し動かしてから、もう一度タップしてみてください");
+      return { ok: false, reason: "apply_failed" };
     }
-    if (canSingle) {
-      await track.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
-      setHint("ピントを合わせ直しています…合ったらシャッター");
-      return { ok: true, mode: "single-shot" };
-    }
-    if (canCont) {
-      // continuous の付け直しで再AFを誘発（位置指定不可端末向け）
-      await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
-      setHint("ピントを合わせ直しています…合ったらシャッター");
-      return { ok: true, mode: "continuous-refresh" };
-    }
-    setHint("この端末はタップAF非対応です。台帳に寄ってピントが合う位置で撮ってください");
-    return { ok: false, reason: "unsupported" };
-  } catch (e) {
-    console.warn("[PaperScan] tap focus failed", e);
-    setHint("ピント操作に失敗しました。少し動かしてから、もう一度タップしてみてください");
-    return { ok: false, reason: "apply_failed" };
-  }
+  };
+  return applyFocus();
 }
 
 function bindPaperScanTapFocus() {
@@ -2664,14 +2703,15 @@ function bindPaperScanTapFocus() {
     // シャッター等のボタンは除外
     if (e.target && e.target.closest && e.target.closest("button")) return;
     const now = Date.now();
-    if (now - lastTapAt < 450) return;
+    if (now - lastTapAt < 800) return;
     lastTapAt = now;
     const t = e.changedTouches && e.changedTouches[0];
     const x = t ? t.clientX : e.clientX;
     const y = t ? t.clientY : e.clientY;
     if (x == null || y == null) return;
     if (e.cancelable) e.preventDefault();
-    requestPaperScanTapFocus(x, y);
+    // 検出ループを一瞬止めずに投げる（awaitしない）
+    void requestPaperScanTapFocus(x, y);
   };
   wrap.addEventListener("click", onTap);
   wrap.addEventListener("touchend", onTap, { passive: false });
@@ -2688,7 +2728,7 @@ function captureGuideCropFromVideo(video) {
   );
   return canvas.toDataURL("image/jpeg", 0.92);
 }
-function capturePaperScanFromVideo() {
+async function capturePaperScanFromVideo() {
   const video = document.getElementById("paper-scan-video");
   if (!video || !video.videoWidth) {
     toast("カメラ準備中です。少し待ってから撮ってください", "error");
@@ -2698,25 +2738,29 @@ function capturePaperScanFromVideo() {
   if (assist) {
     // 停止前に追従四隅を退避（撮影後補正の種）
     let priorCorners = null;
+    let areaHint = null;
     try {
       const snap = window.PaperScanner && window.PaperScanner.getSnapshot && window.PaperScanner.getSnapshot();
       if (snap && Array.isArray(snap.heldCorners) && snap.heldCorners.length === 4) {
         priorCorners = snap.heldCorners.map(p => [p[0], p[1]]);
       }
+      if (snap && snap.meta && snap.meta.areaRatio != null) areaHint = snap.meta.areaRatio;
     } catch {}
-    const dataUrl = captureFullFrameFromVideo(video);
-    const captureMeta = {
-      videoW: video.videoWidth,
-      videoH: video.videoHeight,
-      areaHint: (() => {
-        try {
-          const snap = window.PaperScanner && window.PaperScanner.getSnapshot && window.PaperScanner.getSnapshot();
-          return snap && snap.meta && snap.meta.areaRatio != null ? snap.meta.areaRatio : null;
-        } catch { return null; }
-      })()
-    };
+    // 撮影直前にOCR部品を温め始める（カメラ起動中は読まない＝カクつき軽減）
+    ensureTesseract().catch(() => {});
+    let still;
+    try {
+      still = await captureAssistStillDataUrl(video);
+    } catch (e) {
+      console.warn(e);
+      still = {
+        dataUrl: captureFullFrameFromVideo(video),
+        captureMeta: { videoW: video.videoWidth, videoH: video.videoHeight, stillSource: "videoFrame-fallback" }
+      };
+    }
+    const captureMeta = { ...(still.captureMeta || {}), areaHint };
     stopPaperScanCamera();
-    runPaperWarpAssistFromDataUrl(dataUrl, { priorCorners, captureMeta });
+    runPaperWarpAssistFromDataUrl(still.dataUrl, { priorCorners, captureMeta });
     return;
   }
   // 従来: 画面の透過テンプレートと同じ枠だけ切り出す
@@ -3271,7 +3315,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "台帳をタップしてピント → アップで四隅が見えたらシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "映像は軽く動かします。近づいて四隅が見えたらシャッター（タップでピント可）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -3444,7 +3488,8 @@ function renderPaperScanModal() {
   const sz = meta.imageSizes || {};
   const warpOut = meta.warpOut || (ps.warpMeta ? { w: ps.warpMeta.outW, h: ps.warpMeta.outH } : null);
   const sizeLine = [
-    cap.videoW ? `カメラ ${cap.videoW}×${cap.videoH}` : "",
+    cap.videoW ? `ライブ ${cap.videoW}×${cap.videoH}` : "",
+    cap.stillW ? `撮影 ${cap.stillW}×${cap.stillH}${cap.stillSource ? `(${cap.stillSource})` : ""}` : "",
     warpOut && warpOut.w ? `補正 ${warpOut.w}×${warpOut.h}` : "",
     sz.ocrInput ? `OCR入力 ${sz.ocrInput.w}×${sz.ocrInput.h}` : "",
     cap.areaHint != null ? `検出面積比 ${Math.round(Number(cap.areaHint) * 100)}%` : ""
