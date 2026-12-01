@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v94-orient4";
+const APP_BUILD = "20261201-v95-ocr-raw";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=94", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=95", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2342,13 +2342,21 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
     paperName: qtyByMaster[name].paperName,
     matchScore: qtyByMaster[name].matchScore
   }));
+  // 照合ロジックは変えず、検証用に OCR 生行だけ meta へ載せる
   return {
     rows,
     meta: {
       orderFallback,
       nameHits,
       paperRowCount: paperRows.length,
-      unmatchedPaper: unmatchedPaper.map(r => ({ paperName: r.paperName, qty: r.qty }))
+      paperQtyHits: paperRows.filter(r => r.qty).length,
+      unmatchedPaper: unmatchedPaper.map(r => ({ paperName: r.paperName, qty: r.qty, raw: r.raw, row: r.row })),
+      paperRows: paperRows.map(r => ({
+        row: r.row,
+        paperName: r.paperName || "",
+        qty: r.qty || "",
+        raw: r.raw || ""
+      }))
     }
   };
 }
@@ -2953,6 +2961,45 @@ function applyPaperScanToItems() {
   render();
   toast(filled ? `点数を ${filled} 件入れました。確認して保存してください` : "読み取れた点数がありません");
 }
+
+/**
+ * 本番マスタ（prices）は触らず、OCR生の紙行だけで画面上の数量反映を試す。
+ * 客先を選び直すと通常マスタ品目に戻る。
+ */
+function applyPaperScanRawRowsVerifyOnly() {
+  const ps = state.paperScan;
+  const paperRows = ps && ps.tensuMeta && Array.isArray(ps.tensuMeta.paperRows)
+    ? ps.tensuMeta.paperRows
+    : [];
+  const usable = paperRows.filter(r => (r.paperName && String(r.paperName).trim()) || (r.qty && String(r.qty).trim()));
+  if (!usable.length) {
+    toast("紙から読めた行がありません（OCR生が空）", "error");
+    return;
+  }
+  state.items = usable.map((r, i) => ({
+    code: `verify-${i + 1}`,
+    name: (r.paperName && String(r.paperName).trim()) || `（紙の行${r.row != null ? r.row + 1 : i + 1}）`,
+    inQty: "",
+    outQty: String(r.qty || "").trim()
+  }));
+  const filled = state.items.filter(it => it.outQty).length;
+  state._paperVerifySession = {
+    at: Date.now(),
+    paperRowCount: usable.length,
+    qtyHits: filled,
+    customer: state.customer || ""
+  };
+  closePaperScan();
+  state.focus = null;
+  state.buffer = "";
+  render();
+  toast(
+    filled
+      ? `検証: 紙OCRの点数 ${filled} 件を画面に載せました（マスタ未変更・保存前に客先を選び直可）`
+      : "検証: 品名は読めましたが点数OCRは空でした（マスタは変えていません）",
+    filled ? undefined : "error"
+  );
+}
 function renderPaperScanModal() {
   const ps = state.paperScan;
   if (!ps) return "";
@@ -2962,8 +3009,8 @@ function renderPaperScanModal() {
     const assist = trialOk && mode === "assist";
     const custHint = assist
       ? (state.customer
-        ? `客先「${esc(state.customer)}」の台帳へ向けてください。オレンジの枠が紙に追従します。`
-        : "台帳へ向けてください。オレンジの枠が紙に追従します。傾きはあとで補正します。")
+        ? `客先「${esc(state.customer)}」の台帳へ。四隅が画面に入ればOKです（枠へ厳密に合わせなくて大丈夫）。オレンジ枠は検出の目安です。`
+        : "台帳の四隅が画面に入ればOKです。オレンジ枠は検出の目安で、厳密な位置合わせは不要です。傾きはあとで補正します。")
       : (state.customer
         ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
         : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
@@ -2988,7 +3035,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "紙の四隅が見えるように向けてください" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "四隅が見えたらシャッターOK（枠の色が薄くても撮影できます）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -3120,6 +3167,10 @@ function renderPaperScanModal() {
   }
   const meta = ps.tensuMeta || {};
   const unmatched = meta.unmatchedPaper || [];
+  const paperRaw = Array.isArray(meta.paperRows) ? meta.paperRows : [];
+  const paperQtyHits = meta.paperQtyHits != null
+    ? meta.paperQtyHits
+    : paperRaw.filter(r => r && r.qty).length;
   const rows = (ps.rows || []).map((r, i) => {
     const paperHint = r.paperName && normalizeItemName(r.paperName) !== normalizeItemName(r.name)
       ? `<div style="font-size:11px;color:#5a7a90;font-weight:600;margin-top:2px">紙「${esc(r.paperName)}」</div>`
@@ -3133,6 +3184,14 @@ function renderPaperScanModal() {
       <input type="number" inputmode="numeric" data-paper-qty="${i}" value="${esc(r.qty)}" placeholder="空" ${ps.busy ? "disabled" : ""}>
     </div>`;
   }).join("");
+  const rawRowsHtml = paperRaw.length
+    ? paperRaw.map(r => `
+        <div class="paper-scan-row" style="grid-template-columns:40px 1fr 72px;background:#fff">
+          <div style="font-size:11px;color:#888;font-weight:700">${esc((r.row != null ? r.row + 1 : ""))}</div>
+          <div style="font-size:13px;font-weight:700;word-break:break-all">${esc(r.paperName || "（品名なし）")}</div>
+          <div style="font-size:15px;font-weight:800;text-align:right;color:${r.qty ? "#1565c0" : "#bbb"}">${esc(r.qty || "空")}</div>
+        </div>`).join("")
+    : `<div class="empty" style="padding:12px">紙から読めた行がありません</div>`;
   const progressLabel = ps.busy
     ? (ps.ocrStatus || `読み取り中… ${Math.round((ps.progress || 0) * 100)}%`)
     : "確認して「数量に反映」";
@@ -3144,6 +3203,7 @@ function renderPaperScanModal() {
     : (unmatched.length
       ? `紙の品名を照合。マスタに無い行 ${unmatched.length} 件${unmatched[0] && unmatched[0].paperName ? `（例: ${esc(unmatched[0].paperName)}）` : ""}。`
       : "紙の品名をマスタに照合して点数を載せました。");
+  const rawSummary = `OCR生: ${paperRaw.length} 行 ／ 点数あり ${paperQtyHits} 件（マスタ不一致とは別）`;
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳の点数読み取り">
@@ -3151,17 +3211,27 @@ function renderPaperScanModal() {
         <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">
           ${detectedLine}${matchLine}結果は必ず確認してから反映。
         </p>
+        <div style="margin:0 0 12px;padding:10px 12px;border:1px solid #b3d4fc;border-radius:10px;background:#f3f8ff">
+          <div style="font-size:13px;font-weight:800;color:#1565c0;margin-bottom:4px">① 紙から読んだ内容（照合前）</div>
+          <div style="font-size:11px;color:#5a7a90;margin-bottom:8px;line-height:1.45">${esc(rawSummary)}。ここが空ならOCR側、ここは数字ありで下のマスタ欄が空なら照合の問題です。</div>
+          <div class="paper-scan-rows" style="max-height:28vh">${rawRowsHtml}</div>
+        </div>
         <div class="paper-scan-grid">
           <div>
             ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙">` : `<div class="empty" style="padding:40px">画像準備中…</div>`}
             <div id="paper-scan-progress" style="font-size:12px;color:#0288D1;font-weight:700;margin-top:8px">${progressLabel}</div>
           </div>
-          <div class="paper-scan-rows">${rows}</div>
+          <div>
+            <div style="font-size:12px;font-weight:800;margin:0 0 6px;color:#456">② マスタ照合後（伝票へ載せる候補）</div>
+            <div class="paper-scan-rows">${rows}</div>
+          </div>
         </div>
-        <div class="paper-scan-actions">
+        <div class="paper-scan-actions" style="flex-wrap:wrap">
           <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
+          <button type="button" class="btn btn-ghost" id="paper-scan-apply-raw-verify" ${ps.busy || !paperRaw.length ? "disabled" : ""} title="pricesマスタは変更しません">紙の行で反映テスト</button>
           <button type="button" class="btn btn-primary" id="paper-scan-apply" ${ps.busy ? "disabled" : ""}>数量に反映</button>
         </div>
+        <p style="font-size:11px;color:#888;margin:8px 0 0;line-height:1.4">「紙の行で反映テスト」は画面上の仮品目だけに点数を載せます。クラウドの品目マスタは書き換えません。通常の客先を選び直すと元に戻ります。</p>
       </div>
     </div>`;
 }
@@ -5540,6 +5610,8 @@ function render() {
       });
       applyPaperScanToItems();
     };
+    const applyRawVerify = document.getElementById("paper-scan-apply-raw-verify");
+    if (applyRawVerify) applyRawVerify.onclick = () => applyPaperScanRawRowsVerifyOnly();
     const pickQ = document.getElementById("paper-scan-pick-q");
     if (pickQ) {
       pickQ.oninput = () => {

@@ -512,7 +512,8 @@
     const area = polygonArea(pts);
     const frameArea = frameW * frameH;
     const areaRatio = area / frameArea;
-    if (areaRatio < (loose ? 0.06 : 0.12)) return { score: 0, reason: "too_small" };
+    // 手持ちで紙が小さめでも四隅が入れば拾う（誤検出は aspect・構造ゲート側で抑える）
+    if (areaRatio < (loose ? 0.05 : 0.09)) return { score: 0, reason: "too_small" };
     if (areaRatio > (loose ? 0.995 : 0.98)) return { score: 0, reason: "too_large" };
     const { aspect } = quadAspect(pts);
     const aspectErr = Math.abs(aspect - targetAspect) / targetAspect;

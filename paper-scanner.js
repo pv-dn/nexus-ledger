@@ -11,10 +11,12 @@
 
   const DEFAULT_ASPECT = 0.8129;
   /** 表示ホールド（成功扱いにはしない） */
-  const STALE_MS = 1200;
-  /** 連続ミスでアンカー破棄→再探索 */
-  const TRACK_LOST_MS = 1800;
-  const SMOOTH = 0.32;
+  const STALE_MS = 2400;
+  /** 連続ミスでアンカー破棄→再探索（手持ちブレで枠が消えないよう長め） */
+  const TRACK_LOST_MS = 3600;
+  const SMOOTH = 0.28;
+  /** 探索ロスト後も最後の枠を薄く残す（厳密ロック不要の安心感） */
+  const GHOST_MS = 5000;
   const INTERVAL_MIN = 70;
   const INTERVAL_MAX = 220;
   const INTERVAL_START = 100;
@@ -36,6 +38,8 @@
   let smoothCorners = null;
   let lastLive = null; // { corners, t, meta }
   let trackAnchor = null; // { corners, since }
+  let ghostCorners = null; // ロスト直後の薄い枠
+  let ghostUntil = 0;
   let trackMode = false;
   let framesSinceReanchor = 0;
   let missSince = 0;
@@ -200,6 +204,8 @@
       missSince = 0;
       trackMode = true;
       framesSinceReanchor += 1;
+      ghostCorners = null;
+      ghostUntil = 0;
       lastLive = {
         corners: res.corners,
         t,
@@ -223,9 +229,13 @@
       if (holdCorners && missFor < TRACK_LOST_MS) {
         // アンカーは残して次フレームも追跡。表示は stale（成功扱いしない）
         trackMode = true;
-        status = missFor < STALE_MS ? "stale" : "stale";
+        status = "stale";
         paintFrame(holdCorners, "stale");
       } else {
+        if (holdCorners) {
+          ghostCorners = holdCorners.map(p => [p[0], p[1]]);
+          ghostUntil = t + GHOST_MS;
+        }
         trackMode = false;
         trackAnchor = null;
         lastLive = null;
@@ -233,7 +243,11 @@
         missSince = 0;
         framesSinceReanchor = 0;
         status = "searching";
-        paintFrame(null, "searching");
+        if (ghostCorners && nowMs() < ghostUntil) paintFrame(ghostCorners, "stale");
+        else {
+          ghostCorners = null;
+          paintFrame(null, "searching");
+        }
       }
     }
     updateDebug();
@@ -295,17 +309,28 @@
     if (t - lastTickAt < intervalMs) {
       if (status === "stale" || status === "live") {
         if (missSince && (nowMs() - missSince) >= TRACK_LOST_MS) {
+          const hold = smoothCorners || (trackAnchor && trackAnchor.corners) || (lastLive && lastLive.corners);
+          if (hold) {
+            ghostCorners = hold.map(p => [p[0], p[1]]);
+            ghostUntil = nowMs() + GHOST_MS;
+          }
           trackMode = false;
           trackAnchor = null;
           lastLive = null;
           smoothCorners = null;
           missSince = 0;
           status = "searching";
-          paintFrame(null, "searching");
+          if (ghostCorners) paintFrame(ghostCorners, "stale");
+          else paintFrame(null, "searching");
           updateDebug();
         } else if (smoothCorners || (trackAnchor && trackAnchor.corners)) {
           layoutTrackToVideo();
         }
+      } else if (status === "searching" && ghostCorners && nowMs() < ghostUntil) {
+        layoutTrackToVideo();
+      } else if (status === "searching" && ghostCorners && nowMs() >= ghostUntil) {
+        ghostCorners = null;
+        paintFrame(null, "searching");
       }
       return;
     }
@@ -380,6 +405,8 @@
     smoothCorners = null;
     lastLive = null;
     trackAnchor = null;
+    ghostCorners = null;
+    ghostUntil = 0;
     trackMode = false;
     framesSinceReanchor = 0;
     missSince = 0;
@@ -418,6 +445,8 @@
     smoothCorners = null;
     lastLive = null;
     trackAnchor = null;
+    ghostCorners = null;
+    ghostUntil = 0;
     trackMode = false;
     status = "searching";
     onUpdate = null;
