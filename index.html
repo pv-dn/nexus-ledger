@@ -398,16 +398,18 @@ function isPaperWarpProdHost() {
   const host = String(location.hostname || "");
   return PAPER_WARP_PROD_HOSTS.some(p => host === p || host.endsWith(`.${p}`));
 }
-/** 開発PC・LAN実機のみ。本番門番等では false */
+/**
+ * 試験カメラ許可: localhost / プライベートLAN のみ。
+ * URLパラメータ (?paperWarp=1) だけでは有効にしない（意図しない公開ホスト対策）。
+ */
 function isPaperWarpTrialAllowed() {
   if (isPaperWarpProdHost()) return false;
   if (IS_LOCAL) return true;
   if (isPrivateLanHost(location.hostname)) return true;
-  try {
-    if (new URLSearchParams(location.search).get("paperWarp") === "1") return true;
-  } catch {}
   return false;
 }
+/** 試験ホストでは端末内デモ強制（本番クラウドへ書かない） */
+const IS_PAPER_WARP_TRIAL_HOST = isPaperWarpTrialAllowed();
 const PAPER_SCAN_MODE_KEY = "lg_paper_scan_mode_trial";
 function getPaperScanMode() {
   if (!isPaperWarpTrialAllowed()) return "classic";
@@ -425,8 +427,8 @@ function setPaperScanMode(mode) {
 }
 /** 本番はログイン省略可。ただし demoMode にはしない（台帳同士・伝票とクラウド共有する） */
 const SKIP_LOGIN = true;
-/** 本物のデモ／ローカルだけ端末内モード。本番の SKIP_LOGIN はここに入れない */
-const USE_LOCAL_DEMO = IS_DEMO || IS_LOCAL;
+/** デモURL・localhost・LAN試験ホストだけ端末内モード。本番クラウドへ書かない */
+const USE_LOCAL_DEMO = IS_DEMO || IS_LOCAL || IS_PAPER_WARP_TRIAL_HOST;
 const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const IS_STANDALONE = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
 /** 想定は PC / タブレット。マスタはどちらでもフル編集可 */
@@ -537,6 +539,13 @@ async function applyAppUpdateNow() {
 }
 function registerServiceWorkerLater() {
   if (!("serviceWorker" in navigator)) return;
+  // 試験ホストでは SW を使わない（キャッシュ混入・本番と取り違え防止）
+  if (IS_PAPER_WARP_TRIAL_HOST) {
+    navigator.serviceWorker.getRegistrations?.().then(regs => {
+      regs.forEach(r => r.unregister().catch(() => {}));
+    }).catch(() => {});
+    return;
+  }
   const watchReg = reg => {
     if (!reg) return;
     if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -3179,6 +3188,7 @@ function isActiveSession() {
 function sessionLabel() {
   if (state.demoMode) {
     if (IS_DEMO) return "お試しデモ（本番と別・この端末のみ）";
+    if (IS_PAPER_WARP_TRIAL_HOST) return "紙読み取り試験（本番データに書き込みません）";
     return "試用モード（ログイン省略・この端末のみ）";
   }
   if (SKIP_LOGIN && !auth.currentUser) return "本番（クラウド共有）";
@@ -4992,7 +5002,7 @@ function render() {
 
   document.getElementById("root").innerHTML = `
     <div class="app">
-      ${IS_DEMO ? `<div class="demo-banner">⚠ お試し（デモ）環境です。伝票デモとマスタ連動中・この端末のみ。</div>` : ""}
+      ${IS_DEMO ? `<div class="demo-banner">⚠ お試し（デモ）環境です。伝票デモとマスタ連動中・この端末のみ。</div>` : (IS_PAPER_WARP_TRIAL_HOST ? `<div class="demo-banner">🧪 紙読み取り試験環境です。本番・門番とは別／クラウドへ書き込みません。従来⇔おまかせ補正を比較できます。</div>` : "")}
       <header class="header">
         <div class="header-brand"><h1>${IS_DEMO ? "【デモ】入出荷台帳" : "入出荷台帳"}</h1><div class="header-sub">${esc(sessionLabel())}${state.lotNo ? ` · ロット ${esc(state.lotNo)}` : " · ロット未選択"} · <span style="opacity:.55">${APP_BUILD}</span></div>${pcLinkBadgeHtml()}</div>
         <nav class="header-tabs" aria-label="画面切替">
