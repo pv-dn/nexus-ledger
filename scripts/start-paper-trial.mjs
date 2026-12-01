@@ -76,8 +76,12 @@ function handler(req, res) {
     if (pathname === "/") pathname = "/index.html";
     // 試験以外の余計なパスは拒否
     if (pathname.includes("..")) return send(res, 403, "forbidden");
-    const filePath = path.join(ROOT, pathname.replace(/^\//, ""));
-    if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    const filePath = path.resolve(ROOT, pathname.replace(/^\//, ""));
+    const rootResolved = path.resolve(ROOT);
+    if (!filePath.startsWith(rootResolved + path.sep) && filePath !== rootResolved) {
+      return send(res, 403, "forbidden");
+    }
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       return send(res, 404, "not found");
     }
     const ext = path.extname(filePath).toLowerCase();

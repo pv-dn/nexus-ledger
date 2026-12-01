@@ -469,7 +469,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v85-warp-trial";
+const APP_BUILD = "20261201-v86-opencv-trial";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -2491,13 +2491,40 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
     render();
     return;
   }
+  if (typeof window.PaperWarp.ensureOpenCv === "function") {
+    try {
+      window.__paperWarpCvProgress = msg => {
+        if (!state.paperScan || state.paperScan.phase !== "warping") return;
+        const sec = msg && msg.elapsedMs != null ? Math.round(msg.elapsedMs / 1000) : "";
+        state.paperScan.ocrStatus = `補正部品を準備中（初回のみ・裏で処理）${sec !== "" ? ` ${sec}秒` : ""}…`;
+        const el = document.getElementById("paper-scan-progress");
+        if (el) el.textContent = state.paperScan.ocrStatus;
+      };
+      if (state.paperScan) {
+        state.paperScan.ocrStatus = "補正部品を準備中（初回のみ・裏で処理）…";
+        render();
+      }
+      await window.PaperWarp.ensureOpenCv();
+    } catch (e) {
+      console.warn("OpenCV preload failed; native fallback only", e);
+      toast("OpenCVの準備に失敗したので、軽量検出だけで続けます", "error");
+    } finally {
+      try { delete window.__paperWarpCvProgress; } catch {}
+    }
+  }
+  if (state.paperScan) {
+    state.paperScan.phase = "warping";
+    state.paperScan.ocrStatus = "紙を検出して補正しています…";
+    render();
+  }
   let result;
   try {
     result = await window.PaperWarp.detectAndWarp(dataUrl, {
       aspect: PAPER_FORM.aspect,
       form: PAPER_FORM,
       detectMaxEdge: 960,
-      outMaxEdge: 1600
+      outMaxEdge: 1600,
+      useOpenCv: true
     });
   } catch (e) {
     console.error(e);
@@ -2519,7 +2546,9 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
       warpReason: (result && result.reason) || "unknown",
       warpMeta: (result && result.meta) || null,
       corners: (result && result.corners) || null,
-      elapsedMs: result && result.elapsedMs
+      elapsedMs: result && result.elapsedMs,
+      engine: (result && result.engine) || "",
+      method: (result && (result.method || (result.meta && result.meta.method))) || ""
     };
     render();
     return;
@@ -2533,7 +2562,8 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
     warpMeta: result.meta || null,
     corners: result.corners || null,
     elapsedMs: result.elapsedMs,
-    engine: result.engine || "native"
+    engine: result.engine || "native",
+    method: result.method || (result.meta && result.meta.method) || ""
   };
   render();
 }
@@ -2798,9 +2828,8 @@ function renderPaperScanModal() {
   }
   if (ps.phase === "warpFail") {
     const meta = ps.warpMeta || {};
-    const metaLine = meta && (meta.structure || meta.detectScore != null)
-      ? `<div style="font-size:11px;color:#888;margin-top:8px;line-height:1.45">理由: ${esc(ps.warpReason || "")}${meta.detectScore != null ? ` / 検出スコア ${esc(meta.detectScore)}` : ""}${ps.elapsedMs != null ? ` / ${esc(ps.elapsedMs)}ms` : ""}</div>`
-      : (ps.elapsedMs != null ? `<div style="font-size:11px;color:#888;margin-top:8px">${esc(ps.elapsedMs)}ms</div>` : "");
+    const method = ps.method || meta.method || "";
+    const metaLine = `<div style="font-size:11px;color:#888;margin-top:8px;line-height:1.45">理由: ${esc(ps.warpReason || "")}${method ? ` ／ 方式 ${esc(method)}` : ""}${ps.engine ? ` ／ ${esc(ps.engine)}` : ""}${meta.detectScore != null ? ` ／ スコア ${esc(meta.detectScore)}` : ""}${ps.elapsedMs != null ? ` ／ ${esc(ps.elapsedMs)}ms` : ""}${meta.candidateCount != null ? ` ／ 候補 ${esc(meta.candidateCount)}` : ""}</div>`;
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙の検出に失敗">
@@ -2821,7 +2850,8 @@ function renderPaperScanModal() {
   if (ps.phase === "warpPreview") {
     const meta = ps.warpMeta || {};
     const st = meta.structure || {};
-    const info = `エンジン: ${esc(ps.engine || "native")} ／ ${esc(ps.elapsedMs != null ? ps.elapsedMs : meta.elapsedMs || "?")}ms ／ 出力 ${esc(meta.outW || "?")}×${esc(meta.outH || "?")} ／ 検出 ${esc(meta.detectScore != null ? meta.detectScore : "?")} ／ 罫線確認 H${esc(st.headerLineScore != null ? st.headerLineScore : "-")} V${esc(st.vLineScore != null ? st.vLineScore : "-")}`;
+    const method = ps.method || meta.method || "-";
+    const info = `方式: ${esc(method)} ／ エンジン: ${esc(ps.engine || "native")} ／ ${esc(ps.elapsedMs != null ? ps.elapsedMs : meta.elapsedMs || "?")}ms ／ 出力 ${esc(meta.outW || "?")}×${esc(meta.outH || "?")} ／ スコア ${esc(meta.detectScore != null ? meta.detectScore : "?")} ／ 候補 ${esc(meta.candidateCount != null ? meta.candidateCount : "?")} ／ 罫線 H${esc(st.headerLineScore != null ? st.headerLineScore : "-")} V${esc(st.vLineScore != null ? st.vLineScore : "-")}`;
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="補正プレビュー">

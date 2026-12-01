@@ -1,9 +1,8 @@
 /**
- * 台帳票の撮影後補正（第1段階・試験用）
- * - 縮小画像で四隅検出
- * - 元画像で透視変換
- * - 端末内のみ（外部送信なし）
- * - OpenCVなしの軽量自前実装（A1）。後で engine 差し替え可能
+ * 台帳票の撮影後補正（試験用）
+ * - 検出は縮小画像（OpenCV輪郭 / 罫線外枠 / A1明るい領域）
+ * - OCR用は元画像の透視変換のみ（強い画質補正は掛けない）
+ * - 端末内のみ。OpenCV.js は vendor 同梱・試験時だけ遅延読込
  */
 (function (global) {
   "use strict";
@@ -482,25 +481,158 @@
         return "紙が小さく写っています。もう少し近づいて、四隅が入るように撮ってください。";
       case "too_large":
       case "clipped":
+      case "out_of_bounds":
         return "紙の端が切れています。四隅がすべて見えるように少し引いて撮ってください。";
       case "bad_aspect":
       case "structure_mismatch":
-        return "台帳票以外の四角（机や下敷き）を拾った可能性があります。紙全体がはっきり写るように撮ってください。";
+        return "台帳票以外の四角を拾った可能性があります。紙全体が入るように撮ってください。";
       case "not_convex":
       case "no_quad":
-        return "紙の輪郭を見つけられませんでした。背景をすっきりさせ、真上から四隅が見えるように撮ってください。";
+        return "紙を自動で特定できませんでした。四隅が見える位置から、もう一度撮ってください。";
+      case "opencv_load_failed":
+        return "補正部品（OpenCV）を読み込めませんでした。試験サーバを再起動してやり直してください。";
       default:
-        return "紙を検出できませんでした。四隅が見えるように、できるだけ真上から撮ってください。";
+        return "紙を検出できませんでした。四隅が見えるように撮ってください。";
     }
+  }
+
+  const OPENCV_WORKER_URL = "./paper-warp-cv.worker.js";
+  let _cvWorker = null;
+  let _cvWorkerReady = null;
+
+  /** 検出用のみ: 局所コントラスト（机と紙の明暗差が弱い写真向け）。OCR画像には使わない */
+  function localContrastGray(gray, w, h) {
+    const blur = boxBlurGray(gray, w, h, 18);
+    const out = new Uint8ClampedArray(gray.length);
+    for (let i = 0; i < gray.length; i++) {
+      out[i] = clamp(128 + (gray[i] - blur[i]) * 2.2, 0, 255);
+    }
+    return out;
+  }
+
+  function collectNativeCandidates(blurred, w, h, methodPrefix) {
+    const quads = findPaperQuadsFromBrightBlob(blurred, w, h);
+    return quads.map(q => ({ method: methodPrefix || "native-blob", cornersDet: orderCorners(q) }));
+  }
+
+  function ensureOpenCv() {
+    if (_cvWorkerReady) return _cvWorkerReady;
+    _cvWorkerReady = new Promise((resolve, reject) => {
+      try {
+        const worker = new Worker(OPENCV_WORKER_URL);
+        _cvWorker = worker;
+        const timer = setTimeout(() => {
+          reject(new Error("OpenCV worker init timeout"));
+        }, 300000);
+        worker.onmessage = ev => {
+          const msg = ev.data || {};
+          if (msg.type === "progress") {
+            try {
+              if (typeof global.__paperWarpCvProgress === "function") {
+                global.__paperWarpCvProgress(msg);
+              }
+            } catch {}
+            return;
+          }
+          if (msg.type === "ready") {
+            clearTimeout(timer);
+            resolve({ worker, initMs: msg.elapsedMs });
+          } else if (msg.type === "error") {
+            clearTimeout(timer);
+            reject(new Error(msg.message || "OpenCV worker error"));
+          }
+        };
+        worker.onerror = err => {
+          clearTimeout(timer);
+          reject(err);
+        };
+        worker.postMessage({ type: "init" });
+      } catch (e) {
+        reject(e);
+      }
+    }).catch(err => {
+      _cvWorkerReady = null;
+      try { _cvWorker && _cvWorker.terminate(); } catch {}
+      _cvWorker = null;
+      throw err;
+    });
+    return _cvWorkerReady;
+  }
+
+  function detectWithOpenCvWorker(imageData, bodyTop) {
+    return ensureOpenCv().then(({ worker }) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("OpenCV detect timeout")), 60000);
+      const onMsg = ev => {
+        const msg = ev.data || {};
+        if (msg.type === "detectResult") {
+          clearTimeout(timer);
+          worker.removeEventListener("message", onMsg);
+          resolve(msg.candidates || []);
+        } else if (msg.type === "error") {
+          clearTimeout(timer);
+          worker.removeEventListener("message", onMsg);
+          reject(new Error(msg.message || "detect error"));
+        }
+      };
+      worker.addEventListener("message", onMsg);
+      const buffer = imageData.data.buffer.slice(0);
+      worker.postMessage({
+        type: "detect",
+        width: imageData.width,
+        height: imageData.height,
+        buffer,
+        bodyTop
+      }, [buffer]);
+    }));
+  }
+
+  function grayToImageData(gray, w, h) {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+      data[p] = data[p + 1] = data[p + 2] = gray[i];
+      data[p + 3] = 255;
+    }
+    return new ImageData(data, w, h);
+  }
+
+  function pickBestCandidate(cands, frameW, frameH, targetAspect) {
+    let best = null;
+    const rejectNotes = [];
+    for (const c of cands) {
+      if (!c || !c.cornersDet || c.cornersDet.length !== 4) continue;
+      const ordered = orderCorners(c.cornersDet);
+      const scored = scoreQuad(ordered, frameW, frameH, targetAspect);
+      if (scored.score <= 0) {
+        if (rejectNotes.length < 8) rejectNotes.push(`${c.method}:${scored.reason}`);
+        continue;
+      }
+      // 罫線由来はわずかに加点（台帳らしさ）
+      let bonus = 0;
+      if (c.method && c.method.indexOf("grid") >= 0) bonus += 4;
+      if (c.method && c.method.indexOf("contour") >= 0) bonus += 2;
+      const row = { method: c.method, cornersDet: ordered, ...scored, score: scored.score + bonus };
+      if (
+        !best ||
+        row.aspectErr < (best.aspectErr ?? 9) - 0.01 ||
+        (Math.abs(row.aspectErr - (best.aspectErr ?? 9)) <= 0.01 && row.score > best.score)
+      ) {
+        best = row;
+      }
+    }
+    return { best, rejectNotes };
+  }
+
+  function cornersInImage(corners, w, h) {
+    const pad = Math.min(w, h) * 0.015;
+    for (const p of corners) {
+      if (p[0] < -pad || p[1] < -pad || p[0] > w + pad || p[1] > h + pad) return false;
+    }
+    return true;
   }
 
   /**
    * @param {string} dataUrl
    * @param {object} opts
-   * @param {number} [opts.aspect]
-   * @param {object} [opts.form] PAPER_FORM 相当
-   * @param {number} [opts.detectMaxEdge]
-   * @param {number} [opts.outMaxEdge] 補正後の長辺上限（OCR相性用）
    */
   async function detectAndWarp(dataUrl, opts) {
     const t0 = nowMs();
@@ -512,6 +644,7 @@
     };
     const detectMaxEdge = Number(opts && opts.detectMaxEdge) || 960;
     const outMaxEdge = Number(opts && opts.outMaxEdge) || 1600;
+    const wantOpenCv = opts && opts.useOpenCv !== false;
 
     let img;
     try {
@@ -521,55 +654,74 @@
         ok: false,
         reason: "load_failed",
         hint: "画像を読み込めませんでした。もう一度撮影してください。",
-        engine: "native",
+        engine: "none",
         elapsedMs: Math.round(nowMs() - t0)
       };
     }
 
     const det = toGrayImageData(img, detectMaxEdge);
     const blurred = boxBlurGray(det.gray, det.w, det.h, 1);
-    const candidates = findPaperQuadsFromBrightBlob(blurred, det.w, det.h);
+    const allCands = [];
+    allCands.push(...collectNativeCandidates(blurred, det.w, det.h, "native-blob"));
+    // 机と紙の明暗差が弱い実紙向け（検出用の前処理のみ）
+    try {
+      const boosted = localContrastGray(blurred, det.w, det.h);
+      allCands.push(...collectNativeCandidates(boosted, det.w, det.h, "native-localcontrast"));
+    } catch {}
 
-    let best = null;
-    const rejectNotes = [];
-    for (const quad of candidates) {
-      if (!quad || quad.length !== 4) continue;
-      const ordered = orderCorners(quad);
-      const scored = scoreQuad(ordered, det.w, det.h, aspect);
-      if (scored.score <= 0) {
-        if (rejectNotes.length < 6) rejectNotes.push(scored.reason || "score0");
-        continue;
-      }
-      if (
-        !best ||
-        scored.aspectErr < (best.aspectErr ?? 9) - 0.015 ||
-        (Math.abs(scored.aspectErr - (best.aspectErr ?? 9)) <= 0.015 && scored.score > best.score)
-      ) {
-        best = { cornersDet: ordered, ...scored };
+    let opencvError = "";
+    let opencvUsed = false;
+    if (wantOpenCv) {
+      try {
+        // 局所コントラスト後の画像を Worker へ（検出専用）
+        const boosted = localContrastGray(blurred, det.w, det.h);
+        const idata = grayToImageData(boosted, det.w, det.h);
+        const cvCands = await detectWithOpenCvWorker(idata, form.bodyTop || 0.102);
+        opencvUsed = true;
+        allCands.push(...(cvCands || []));
+      } catch (e) {
+        console.warn("OpenCV unavailable", e);
+        opencvError = String(e && e.message || e);
       }
     }
+
+    const { best, rejectNotes } = pickBestCandidate(allCands, det.w, det.h, aspect);
+    const engine = best && String(best.method || "").indexOf("opencv") === 0
+      ? "opencv"
+      : (best ? "native" : (opencvUsed ? "opencv+native" : "native"));
 
     if (!best) {
       return {
         ok: false,
-        reason: "no_quad",
-        hint: hintForReason("no_quad"),
-        engine: "native",
+        reason: opencvError && !opencvUsed ? "opencv_load_failed" : "no_quad",
+        hint: hintForReason(opencvError && !opencvUsed ? "opencv_load_failed" : "no_quad"),
+        engine,
         sourceUrl: dataUrl,
         debug: {
-          candidateCount: candidates.length,
+          candidateCount: allCands.length,
           rejectNotes,
-          detectSize: { w: det.w, h: det.h }
+          detectSize: { w: det.w, h: det.h },
+          opencvError: opencvError || null
         },
         elapsedMs: Math.round(nowMs() - t0)
       };
     }
 
-    // 検出座標 → 元画像座標
     const inv = 1 / det.scale;
     const corners = best.cornersDet.map(p => [p[0] * inv, p[1] * inv]);
+    if (!cornersInImage(corners, img.width, img.height)) {
+      return {
+        ok: false,
+        reason: "out_of_bounds",
+        hint: hintForReason("out_of_bounds"),
+        engine,
+        method: best.method,
+        sourceUrl: dataUrl,
+        corners,
+        elapsedMs: Math.round(nowMs() - t0)
+      };
+    }
 
-    // 出力サイズ：検出した紙の平均辺から、長辺 outMaxEdge まで
     const { width: dw, height: dh } = quadAspect(best.cornersDet);
     const srcW = dw * inv;
     const srcH = dh * inv;
@@ -587,13 +739,15 @@
 
     let warped;
     try {
+      // OCR用: 元画像から透視変換（検出用のCLAHE等は掛けない）
       warped = warpPerspective(img, corners, outW, outH);
     } catch (e) {
       return {
         ok: false,
         reason: "warp_failed",
         hint: "補正に失敗しました。もう一度撮ってください。",
-        engine: "native",
+        engine,
+        method: best.method,
         sourceUrl: dataUrl,
         corners,
         elapsedMs: Math.round(nowMs() - t0)
@@ -601,39 +755,38 @@
     }
 
     let structure = validateLedgerStructure(warped, form);
-    // 縦横比が台帳に十分近いときは、罫線検出が弱くても第1段階は通す（実紙OCRで最終確認）
     if (!structure.ok && (best.aspectErr ?? 1) <= 0.12) {
-      structure = {
-        ...structure,
-        ok: true,
-        reason: "structure_soft_pass",
-        softPass: true
-      };
+      structure = { ...structure, ok: true, reason: "structure_soft_pass", softPass: true };
     }
     const annotated = await annotateCorners(dataUrl, corners, "#FF9100");
     const warpedUrl = warped.toDataURL("image/jpeg", 0.92);
     const elapsedMs = Math.round(nowMs() - t0);
+    const meta = {
+      method: best.method,
+      detectScore: best.score,
+      areaRatio: best.areaRatio,
+      aspect: best.aspect,
+      aspectErr: best.aspectErr,
+      structure,
+      outW,
+      outH,
+      elapsedMs,
+      candidateCount: allCands.length,
+      rejectNotes: rejectNotes.slice(0, 6)
+    };
 
     if (!structure.ok) {
       return {
         ok: false,
         reason: structure.reason,
         hint: hintForReason(structure.reason),
-        engine: "native",
+        engine,
+        method: best.method,
         sourceUrl: dataUrl,
         annotatedUrl: annotated,
         warpedUrl,
         corners,
-        meta: {
-          detectScore: best.score,
-          areaRatio: best.areaRatio,
-          aspect: best.aspect,
-          aspectErr: best.aspectErr,
-          structure,
-          outW,
-          outH,
-          elapsedMs
-        },
+        meta,
         elapsedMs
       };
     }
@@ -641,26 +794,20 @@
     return {
       ok: true,
       dataUrl: warpedUrl,
-      engine: "native",
+      engine,
+      method: best.method,
       sourceUrl: dataUrl,
       annotatedUrl: annotated,
       warpedUrl,
       corners,
-      meta: {
-        detectScore: best.score,
-        areaRatio: best.areaRatio,
-        aspect: best.aspect,
-        structure,
-        outW,
-        outH,
-        elapsedMs
-      },
+      meta,
       elapsedMs
     };
   }
 
   global.PaperWarp = {
     detectAndWarp,
+    ensureOpenCv,
     hintForReason,
     annotateCorners
   };

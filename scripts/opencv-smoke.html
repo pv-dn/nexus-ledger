@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>opencv-loading</title>
+</head>
+<body>
+<p id="st">starting</p>
+<script>
+  window.__t0 = performance.now();
+  setInterval(() => {
+    const el = document.getElementById("st");
+    if (el) el.textContent = "alive " + Math.round(performance.now() - window.__t0) + "ms title=" + document.title;
+  }, 1000);
+  function done(ok, msg) {
+    document.title = ok ? "opencv-ok" : "opencv-fail";
+    document.body.innerHTML = (ok ? "OK " : "FAIL ") + (msg || "");
+    console.log(document.title, msg || "");
+  }
+</script>
+<script src="/vendor/opencv/opencv.js" onload="console.log('script onload', Math.round(performance.now()-window.__t0))"></script>
+<script>
+(async function () {
+  try {
+    let cv = window.cv;
+    console.log("typeof cv", typeof cv, "then", cv && typeof cv.then, "ms", Math.round(performance.now()-window.__t0));
+    if (cv && typeof cv.then === "function") {
+      console.log("awaiting cv promise…");
+      cv = await Promise.race([
+        cv,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("cv promise timeout 180s")), 180000))
+      ]);
+      console.log("cv promise settled", Math.round(performance.now()-window.__t0));
+    }
+    window.cv = cv;
+    if (cv && cv.Mat) {
+      done(true, "Mat ready " + Math.round(performance.now() - window.__t0) + "ms");
+      return;
+    }
+    done(false, "no Mat keys=" + (cv ? Object.keys(cv).slice(0, 12).join(",") : "null"));
+  } catch (e) {
+    done(false, String(e && e.message || e));
+  }
+})();
+</script>
+</body>
+</html>
