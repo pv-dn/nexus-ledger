@@ -423,7 +423,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v76";
+const APP_BUILD = "20261201-v77";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -506,7 +506,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=76", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=77", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -1638,12 +1638,87 @@ function normalizeCustomerMatchKey(s) {
     .replace(/[・･.．。,，、\-_/／\\|]/g, "")
     .toLowerCase();
 }
+function levenshteinRatio(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const m = a.length;
+  const n = b.length;
+  if (!m || !n) return 0;
+  const dp = new Array(n + 1);
+  for (let j = 0; j <= n; j++) dp[j] = j;
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n);
+}
+function longestCommonSubstringLen(a, b) {
+  if (!a || !b) return 0;
+  let best = 0;
+  const rows = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = rows[j];
+      rows[j] = a[i - 1] === b[j - 1] ? prev + 1 : 0;
+      if (rows[j] > best) best = rows[j];
+      prev = tmp;
+    }
+  }
+  return best;
+}
+function extractCustomerTokens(s) {
+  const raw = String(s || "").normalize("NFKC");
+  const out = new Set();
+  for (const m of raw.match(/[A-Za-z0-9]{2,}/g) || []) {
+    const t = normalizeCustomerMatchKey(m);
+    if (t.length >= 2) out.add(t);
+  }
+  for (const m of raw.match(/[\u3040-\u30ff\u4e00-\u9fff]{2,}/g) || []) {
+    const t = normalizeCustomerMatchKey(m);
+    if (t.length >= 2) out.add(t);
+  }
+  const full = normalizeCustomerMatchKey(raw);
+  for (let len = 3; len <= 6; len++) {
+    for (let i = 0; i + len <= full.length; i++) out.add(full.slice(i, i + len));
+  }
+  return [...out];
+}
 function scoreCustomerNameMatch(ocrText, customerName) {
   const a = normalizeCustomerMatchKey(ocrText);
   const b = normalizeCustomerMatchKey(customerName);
   if (!a || !b) return 0;
   if (a === b) return 100;
-  if (a.includes(b) || b.includes(a)) return 92;
+  if (a.includes(b) || b.includes(a)) return 96;
+
+  // 客先名の文字がOCR内に順番どおりどれだけ現れるか
+  let bi = 0;
+  for (let i = 0; i < a.length && bi < b.length; i++) {
+    if (a[i] === b[bi]) bi += 1;
+  }
+  const seqRatio = bi / b.length;
+
+  // 意味のある塊（九州 / 大森 / LIVE など）がOCRに含まれるか
+  const tokens = extractCustomerTokens(customerName);
+  let tokHit = 0;
+  let tokW = 0;
+  for (const t of tokens) {
+    if (t.length < 2) continue;
+    const w = t.length >= 4 ? 3 : 2;
+    tokW += w;
+    if (a.includes(t)) tokHit += w;
+  }
+  const tokRatio = tokW ? tokHit / tokW : 0;
+
+  const lcs = longestCommonSubstringLen(a, b) / Math.max(b.length, 1);
+  const lev = levenshteinRatio(a, b);
+
   const grams = str => {
     const g = new Set();
     if (str.length <= 1) {
@@ -1657,19 +1732,29 @@ function scoreCustomerNameMatch(ocrText, customerName) {
   const gb = grams(b);
   let hit = 0;
   for (const x of ga) if (gb.has(x)) hit += 1;
-  const denom = ga.size + gb.size - hit || 1;
-  return Math.round((hit / denom) * 80);
+  const big = hit / (ga.size + gb.size - hit || 1);
+
+  return Math.min(100, Math.round(Math.max(
+    seqRatio * 100,
+    tokRatio * 100,
+    lcs * 100,
+    lev * 100,
+    big * 90
+  )));
 }
 /** 紙OCRのゴミ（列見出しなど）を除く */
 function cleanPaperCustomerOcrText(s) {
   return String(s || "")
+    .normalize("NFKC")
     .replace(/[ＢB]\s*[火水木金土日月]\s*\d{1,2}/g, "")
     .replace(/品名|点数|洗い|仕上げ|包装|入庫検品日|梱包さんへ/g, "")
+    .replace(/[|lI！!]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 function cleanPaperGroupOcrText(s) {
   return String(s || "")
+    .normalize("NFKC")
     .replace(/品名|点数|洗い|仕上げ|包装|入庫検品日/g, "")
     .replace(/\s+/g, "")
     .trim();
@@ -1691,25 +1776,27 @@ function matchCustomersFromOcrText(ocrText, groupText) {
   const scored = list
     .map(name => {
       let score = scoreCustomerNameMatch(raw, name);
-      if (groupText && customerMatchesPaperGroup(name, groupText)) score = Math.min(100, score + 10);
+      if (groupText && customerMatchesPaperGroup(name, groupText)) score = Math.min(100, score + 8);
       return { name, score };
     })
-    .filter(x => x.score >= 55)
+    .filter(x => x.score >= 32)
     .sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name), "ja"));
   const best = scored[0] || null;
   const second = scored[1];
   let chosen = null;
-  if (best && best.score >= 78) {
-    if (!second || best.score - second.score >= 8 || best.score >= 92) chosen = best.name;
+  // 自動確定はかなり確かなときだけ（誤紐づけ防止）
+  if (best && best.score >= 86) {
+    if (!second || best.score - second.score >= 6 || best.score >= 94) chosen = best.name;
   }
-  return { raw, group: cleanPaperGroupOcrText(groupText), chosen, candidates: scored.slice(0, 12) };
+  return { raw, group: cleanPaperGroupOcrText(groupText), chosen, candidates: scored.slice(0, 15) };
 }
-function binarizeCanvas(cctx, w, h, threshold = 170) {
+function contrastCanvas(cctx, w, h) {
   const idata = cctx.getImageData(0, 0, w, h);
   const d = idata.data;
   for (let p = 0; p < d.length; p += 4) {
     const g = d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11;
-    const v = g < threshold ? 0 : 255;
+    // 弱いコントラスト強調（二値化は漢字を壊しやすいので使わない）
+    const v = g < 140 ? Math.max(0, g * 0.55) : Math.min(255, 200 + (g - 140) * 0.4);
     d[p] = d[p + 1] = d[p + 2] = v;
   }
   cctx.putImageData(idata, 0, 0);
@@ -1726,19 +1813,17 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
   } catch (e) {
     throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
   }
-  const slimUrl = await shrinkDataUrlForOcr(dataUrl);
+  // 客先名は小さめ文字なので解像度を多めに残す
+  const slimUrl = await shrinkDataUrlForOcr(dataUrl, 1600);
   const img = await loadImageFromUrl(slimUrl);
   const w = img.width;
   const h = img.height;
-  // いちばん上のヘッダ行だけ（列見出し「品名」は入れない）
-  const cropY = Math.round(h * 0.012);
-  const cropH = Math.max(26, Math.round(h * 0.055));
-  const groupX = Math.round(w * 0.02);
-  const groupW = Math.max(24, Math.round(w * 0.20));
-  const custX = Math.round(w * 0.22);
-  const custW = Math.max(40, Math.round(w * 0.76));
-  const zoom = 2;
-  const makeCrop = (sx, sy, sw, sh) => {
+
+  const makeCrop = (xf, yf, wf, hf, zoom = 3) => {
+    const sx = Math.round(w * xf);
+    const sy = Math.round(h * yf);
+    const sw = Math.max(24, Math.round(w * wf));
+    const sh = Math.max(20, Math.round(h * hf));
     const cell = document.createElement("canvas");
     cell.width = sw * zoom;
     cell.height = sh * zoom;
@@ -1747,24 +1832,31 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
     cctx.fillRect(0, 0, cell.width, cell.height);
     cctx.imageSmoothingEnabled = true;
     cctx.drawImage(img, sx, sy, sw, sh, 0, 0, cell.width, cell.height);
-    binarizeCanvas(cctx, cell.width, cell.height, 170);
+    contrastCanvas(cctx, cell.width, cell.height);
     return cell;
   };
-  const groupCell = makeCrop(groupX, cropY, groupW, cropH);
-  const custCell = makeCrop(custX, cropY, custW, cropH);
+
+  // 右＝客先名を複数切り方で試し、マスタに一番近い結果を採用
+  const customerCrops = [
+    [0.21, 0.006, 0.77, 0.065],
+    [0.18, 0.004, 0.80, 0.08],
+    [0.24, 0.01, 0.74, 0.055],
+    [0.16, 0.002, 0.82, 0.09]
+  ];
+  const groupCell = makeCrop(0.015, 0.006, 0.20, 0.065, 3);
 
   let worker;
   try {
     worker = await Tesseract.createWorker("jpn+eng", 1, {
       logger: m => {
-        if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+        if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.95, m.progress || 0));
       }
     });
   } catch (e) {
     try {
       worker = await Tesseract.createWorker("eng", 1, {
         logger: m => {
-          if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+          if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.95, m.progress || 0));
         }
       });
     } catch (e2) {
@@ -1772,15 +1864,41 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
     }
   }
   try {
-    if (onProgress) onProgress(0.15);
+    // 1行テキスト想定
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: "7" });
+    } catch {}
+
+    if (onProgress) onProgress(0.08);
     const groupRes = await worker.recognize(groupCell);
-    if (onProgress) onProgress(0.55);
-    const custRes = await worker.recognize(custCell);
+    const groupText = cleanPaperGroupOcrText(groupRes && groupRes.data && groupRes.data.text);
+
+    let bestText = "";
+    let bestScore = -1;
+    let bestConf = -1;
+    for (let i = 0; i < customerCrops.length; i++) {
+      if (onProgress) onProgress(0.15 + (i / customerCrops.length) * 0.8);
+      const [xf, yf, wf, hf] = customerCrops[i];
+      const cell = makeCrop(xf, yf, wf, hf, 3);
+      const res = await worker.recognize(cell);
+      const text = cleanPaperCustomerOcrText(res && res.data && res.data.text);
+      if (!text) continue;
+      const match = matchCustomersFromOcrText(text, groupText);
+      const top = match.candidates[0] ? match.candidates[0].score : 0;
+      const conf = Number(res && res.data && res.data.confidence) || 0;
+      // マスタ照合スコア優先。同点ならOCR自信度・文字数
+      if (
+        top > bestScore ||
+        (top === bestScore && conf > bestConf) ||
+        (top === bestScore && conf === bestConf && text.length > bestText.length)
+      ) {
+        bestScore = top;
+        bestConf = conf;
+        bestText = text;
+      }
+    }
     if (onProgress) onProgress(1);
-    return {
-      groupText: cleanPaperGroupOcrText(groupRes && groupRes.data && groupRes.data.text),
-      customerText: cleanPaperCustomerOcrText(custRes && custRes.data && custRes.data.text)
-    };
+    return { groupText, customerText: bestText };
   } finally {
     try { await worker.terminate(); } catch {}
   }
@@ -2039,7 +2157,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
         imageUrl: dataUrl,
         camError: "",
         rows: [],
-        pickQuery: (match.candidates[0] && match.candidates[0].name) || "",
+        // 絞り込みは空のまま（誤候補名で正解を隠さない）。候補はスコア順で上に出る
+        pickQuery: "",
         detectedCustomer: detected,
         detectedGroup,
         candidates: match.candidates || []
