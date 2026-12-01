@@ -284,6 +284,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 </head>
 <body>
 <div id="root"><div class="login-wrap"><div class="login-card"><h1>入出荷台帳</h1><p>読込中…</p></div></div></div>
+<script src="./paper-warp.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, collection, addDoc, query, orderBy, limit, getDocs, where, deleteDoc } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
@@ -381,6 +382,47 @@ async function endWorkDay() {
 }
 
 const IS_LOCAL = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+/** 本番ホストでは試験カメラを絶対に出さない */
+const PAPER_WARP_PROD_HOSTS = [
+  "nexus-apps.nexus-office.workers.dev",
+  "pv-dn.github.io"
+];
+function isPrivateLanHost(host) {
+  const h = String(host || "");
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  return false;
+}
+function isPaperWarpProdHost() {
+  const host = String(location.hostname || "");
+  return PAPER_WARP_PROD_HOSTS.some(p => host === p || host.endsWith(`.${p}`));
+}
+/** 開発PC・LAN実機のみ。本番門番等では false */
+function isPaperWarpTrialAllowed() {
+  if (isPaperWarpProdHost()) return false;
+  if (IS_LOCAL) return true;
+  if (isPrivateLanHost(location.hostname)) return true;
+  try {
+    if (new URLSearchParams(location.search).get("paperWarp") === "1") return true;
+  } catch {}
+  return false;
+}
+const PAPER_SCAN_MODE_KEY = "lg_paper_scan_mode_trial";
+function getPaperScanMode() {
+  if (!isPaperWarpTrialAllowed()) return "classic";
+  try {
+    const v = String(localStorage.getItem(PAPER_SCAN_MODE_KEY) || "classic");
+    return v === "assist" ? "assist" : "classic";
+  } catch {
+    return "classic";
+  }
+}
+function setPaperScanMode(mode) {
+  const next = mode === "assist" ? "assist" : "classic";
+  try { localStorage.setItem(PAPER_SCAN_MODE_KEY, next); } catch {}
+  return next;
+}
 /** 本番はログイン省略可。ただし demoMode にはしない（台帳同士・伝票とクラウド共有する） */
 const SKIP_LOGIN = true;
 /** 本物のデモ／ローカルだけ端末内モード。本番の SKIP_LOGIN はここに入れない */
@@ -425,7 +467,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v84";
+const APP_BUILD = "20261201-v85-warp-trial";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -2352,13 +2394,14 @@ async function startPaperScanCamera() {
     setTimeout(onReady, 600);
   }
 }
-function capturePaperScanFromVideo() {
-  const video = document.getElementById("paper-scan-video");
-  if (!video || !video.videoWidth) {
-    toast("カメラ準備中です。少し待ってから撮ってください", "error");
-    return;
-  }
-  // 画面の透過テンプレートと同じ枠だけ切り出す
+function captureFullFrameFromVideo(video) {
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d").drawImage(video, 0, 0);
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+function captureGuideCropFromVideo(video) {
   const gr = getPaperGuideRect(video.videoWidth, video.videoHeight);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(gr.w));
@@ -2368,7 +2411,23 @@ function capturePaperScanFromVideo() {
     Math.round(gr.x), Math.round(gr.y), Math.round(gr.w), Math.round(gr.h),
     0, 0, canvas.width, canvas.height
   );
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+function capturePaperScanFromVideo() {
+  const video = document.getElementById("paper-scan-video");
+  if (!video || !video.videoWidth) {
+    toast("カメラ準備中です。少し待ってから撮ってください", "error");
+    return;
+  }
+  const assist = isPaperWarpTrialAllowed() && getPaperScanMode() === "assist";
+  if (assist) {
+    const dataUrl = captureFullFrameFromVideo(video);
+    stopPaperScanCamera();
+    runPaperWarpAssistFromDataUrl(dataUrl);
+    return;
+  }
+  // 従来: 画面の透過テンプレートと同じ枠だけ切り出す
+  const dataUrl = captureGuideCropFromVideo(video);
   stopPaperScanCamera();
   startPaperScanFromDataUrl(dataUrl, { aligned: true });
 }
@@ -2387,9 +2446,100 @@ async function startPaperScanFromFile(file) {
     r.readAsDataURL(file);
   });
   stopPaperScanCamera();
+  const assist = isPaperWarpTrialAllowed() && getPaperScanMode() === "assist";
+  if (assist) {
+    await runPaperWarpAssistFromDataUrl(dataUrl);
+    return;
+  }
   let alignedUrl = dataUrl;
   try { alignedUrl = await cropDataUrlToPaperGuide(dataUrl); } catch {}
   await startPaperScanFromDataUrl(alignedUrl, { aligned: true });
+}
+/** 試験: 撮影画像全体から紙を検出→台形補正。失敗時は OCR に渡さない */
+async function runPaperWarpAssistFromDataUrl(dataUrl) {
+  state.paperScan = {
+    phase: "warping",
+    busy: true,
+    progress: 0.1,
+    imageUrl: dataUrl,
+    camError: "",
+    rows: [],
+    ocrStatus: "紙を検出して補正しています…"
+  };
+  render();
+  if (!window.PaperWarp || typeof window.PaperWarp.detectAndWarp !== "function") {
+    state.paperScan = {
+      phase: "warpFail",
+      busy: false,
+      imageUrl: dataUrl,
+      annotatedUrl: "",
+      warpedUrl: "",
+      warpHint: "補正モジュールを読み込めませんでした。ページを再読み込みするか、従来方式に切り替えてください。",
+      warpReason: "no_module",
+      warpMeta: null,
+      corners: null
+    };
+    render();
+    return;
+  }
+  let result;
+  try {
+    result = await window.PaperWarp.detectAndWarp(dataUrl, {
+      aspect: PAPER_FORM.aspect,
+      form: PAPER_FORM,
+      detectMaxEdge: 960,
+      outMaxEdge: 1600
+    });
+  } catch (e) {
+    console.error(e);
+    result = {
+      ok: false,
+      reason: "exception",
+      hint: "補正中にエラーが起きました。もう一度撮るか、従来方式を試してください。",
+      sourceUrl: dataUrl
+    };
+  }
+  if (!result || !result.ok || !result.dataUrl) {
+    state.paperScan = {
+      phase: "warpFail",
+      busy: false,
+      imageUrl: result && result.sourceUrl ? result.sourceUrl : dataUrl,
+      annotatedUrl: (result && result.annotatedUrl) || "",
+      warpedUrl: (result && result.warpedUrl) || "",
+      warpHint: (result && result.hint) || "紙を検出できませんでした。四隅が見えるように撮ってください。",
+      warpReason: (result && result.reason) || "unknown",
+      warpMeta: (result && result.meta) || null,
+      corners: (result && result.corners) || null,
+      elapsedMs: result && result.elapsedMs
+    };
+    render();
+    return;
+  }
+  state.paperScan = {
+    phase: "warpPreview",
+    busy: false,
+    imageUrl: result.sourceUrl || dataUrl,
+    annotatedUrl: result.annotatedUrl || "",
+    warpedUrl: result.dataUrl,
+    warpMeta: result.meta || null,
+    corners: result.corners || null,
+    elapsedMs: result.elapsedMs,
+    engine: result.engine || "native"
+  };
+  render();
+}
+function continuePaperScanAfterWarpPreview() {
+  const url = state.paperScan && state.paperScan.warpedUrl;
+  if (!url) {
+    toast("補正画像がありません。撮り直してください", "error");
+    return;
+  }
+  startPaperScanFromDataUrl(url, { aligned: true });
+}
+function switchPaperScanToClassicAndRetake() {
+  setPaperScanMode("classic");
+  openPaperScanPicker();
+  toast("従来方式に切り替えました。オレンジ枠に合わせて撮影してください");
 }
 function bindPaperScanCustomer(name) {
   applyBuffer();
@@ -2586,9 +2736,21 @@ function renderPaperScanModal() {
   const ps = state.paperScan;
   if (!ps) return "";
   if (ps.phase === "camera") {
-    const custHint = state.customer
-      ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
-      : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。";
+    const trialOk = isPaperWarpTrialAllowed();
+    const mode = getPaperScanMode();
+    const assist = trialOk && mode === "assist";
+    const custHint = assist
+      ? (state.customer
+        ? `客先「${esc(state.customer)}」の紙を、四隅が見えるように写して撮影してください。`
+        : "紙の四隅が見えるように写して撮影してください。傾きはあとで補正します。")
+      : (state.customer
+        ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
+        : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
+    const modeToggle = trialOk ? `
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+          <button type="button" id="paper-scan-mode-classic" style="padding:6px 10px;border-radius:8px;border:1px solid ${assist ? "rgba(255,255,255,.35)" : "#FF9100"};background:${assist ? "rgba(255,255,255,.12)" : "rgba(255,145,0,.35)"};color:#fff;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer">従来方式</button>
+          <button type="button" id="paper-scan-mode-assist" style="padding:6px 10px;border-radius:8px;border:1px solid ${assist ? "#FF9100" : "rgba(255,255,255,.35)"};background:${assist ? "rgba(255,145,0,.35)" : "rgba(255,255,255,.12)"};color:#fff;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer">おまかせ補正（試験）</button>
+        </div>` : "";
     return `
     <div class="paper-scan-overlay camera-open" id="paper-scan-overlay">
       <div class="paper-scan-panel camera-mode" role="dialog" aria-label="紙台帳を撮影">
@@ -2597,18 +2759,83 @@ function renderPaperScanModal() {
           <div class="paper-scan-cam-copy">
             <h3>紙の点数を撮影</h3>
             <p>${custHint}</p>
+            ${modeToggle}
           </div>
         </div>
         <div class="paper-scan-video-wrap">
           <video id="paper-scan-video" class="paper-scan-video" playsinline muted autoplay></video>
-          <div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
+          ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
-          </div>
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "オレンジのテンプレートに紙を合わせて「シャッター」"}</div>
+          </div>`}
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "紙の四隅が見えるように合わせて「シャッター」" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
           <button type="button" class="paper-scan-btn-shutter" id="paper-scan-shutter" ${ps.camError ? "disabled" : ""}>シャッター</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (ps.phase === "warping") {
+    return `
+    <div class="paper-scan-overlay" id="paper-scan-overlay">
+      <div class="paper-scan-panel" role="dialog" aria-label="紙を補正中">
+        <h3 style="font-size:17px;margin:0 0 8px">紙を検出して補正中…</h3>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px">端末内だけで処理しています（外部送信なし）。</p>
+        ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影画像">` : ""}
+        <div id="paper-scan-progress" style="font-size:13px;color:#0288D1;font-weight:700;margin-top:10px">${esc(ps.ocrStatus || "処理中…")}</div>
+      </div>
+    </div>`;
+  }
+  if (ps.phase === "warpFail") {
+    const meta = ps.warpMeta || {};
+    const metaLine = meta && (meta.structure || meta.detectScore != null)
+      ? `<div style="font-size:11px;color:#888;margin-top:8px;line-height:1.45">理由: ${esc(ps.warpReason || "")}${meta.detectScore != null ? ` / 検出スコア ${esc(meta.detectScore)}` : ""}${ps.elapsedMs != null ? ` / ${esc(ps.elapsedMs)}ms` : ""}</div>`
+      : (ps.elapsedMs != null ? `<div style="font-size:11px;color:#888;margin-top:8px">${esc(ps.elapsedMs)}ms</div>` : "");
+    return `
+    <div class="paper-scan-overlay" id="paper-scan-overlay">
+      <div class="paper-scan-panel" role="dialog" aria-label="紙の検出に失敗">
+        <h3 style="font-size:17px;margin:0 0 8px">紙を検出できませんでした</h3>
+        <p style="font-size:13px;color:#854f0b;background:#fff8e1;border:1px solid #f0c36d;border-radius:8px;padding:10px 12px;margin:0 0 12px;line-height:1.5">${esc(ps.warpHint || "四隅が見えるように撮ってください。")}</p>
+        ${ps.annotatedUrl || ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.annotatedUrl || ps.imageUrl}" alt="撮影画像">` : ""}
+        ${metaLine}
+        <div class="paper-scan-actions" style="justify-content:stretch;gap:8px;margin-top:14px">
+          <button type="button" class="btn btn-primary" id="paper-scan-retake" style="flex:1;min-height:48px;font-weight:900">もう一度撮る</button>
+          <button type="button" class="btn btn-ghost" id="paper-scan-switch-classic" style="flex:1;min-height:48px;font-weight:800">従来方式で撮る</button>
+        </div>
+        <div class="paper-scan-actions" style="justify-content:flex-start">
+          <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (ps.phase === "warpPreview") {
+    const meta = ps.warpMeta || {};
+    const st = meta.structure || {};
+    const info = `エンジン: ${esc(ps.engine || "native")} ／ ${esc(ps.elapsedMs != null ? ps.elapsedMs : meta.elapsedMs || "?")}ms ／ 出力 ${esc(meta.outW || "?")}×${esc(meta.outH || "?")} ／ 検出 ${esc(meta.detectScore != null ? meta.detectScore : "?")} ／ 罫線確認 H${esc(st.headerLineScore != null ? st.headerLineScore : "-")} V${esc(st.vLineScore != null ? st.vLineScore : "-")}`;
+    return `
+    <div class="paper-scan-overlay" id="paper-scan-overlay">
+      <div class="paper-scan-panel" role="dialog" aria-label="補正プレビュー">
+        <h3 style="font-size:17px;margin:0 0 6px">補正プレビュー（試験）</h3>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 10px;line-height:1.5">内容を確認してから読み取りへ進みます。おかしいときは撮り直してください。</p>
+        <div style="font-size:11px;color:#5a7a90;margin-bottom:10px;line-height:1.45">${info}</div>
+        <div class="paper-scan-grid">
+          <div>
+            <div style="font-size:12px;font-weight:700;margin-bottom:4px">撮影（四隅）</div>
+            ${ps.annotatedUrl || ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.annotatedUrl || ps.imageUrl}" alt="四隅">` : ""}
+          </div>
+          <div>
+            <div style="font-size:12px;font-weight:700;margin-bottom:4px">補正後（OCRへ渡す画像）</div>
+            ${ps.warpedUrl ? `<img class="paper-scan-preview" src="${ps.warpedUrl}" alt="補正後">` : ""}
+          </div>
+        </div>
+        <div class="paper-scan-actions" style="justify-content:stretch;gap:8px;margin-top:14px">
+          <button type="button" class="btn btn-primary" id="paper-scan-warp-continue" style="flex:1;min-height:52px;font-weight:900">この画像で読み取る</button>
+        </div>
+        <div class="paper-scan-actions" style="justify-content:space-between">
+          <button type="button" class="btn btn-ghost" id="paper-scan-retake">もう一度撮る</button>
+          <button type="button" class="btn btn-ghost" id="paper-scan-switch-classic">従来方式へ</button>
+          <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
         </div>
       </div>
     </div>`;
@@ -5029,6 +5256,21 @@ function render() {
     if (shutter) shutter.onclick = () => capturePaperScanFromVideo();
     const pickFile = document.getElementById("paper-scan-pick-file");
     if (pickFile) pickFile.onclick = () => pickPaperScanFile();
+    const modeClassic = document.getElementById("paper-scan-mode-classic");
+    if (modeClassic) modeClassic.onclick = () => {
+      setPaperScanMode("classic");
+      if (state.paperScan) render();
+      setTimeout(() => layoutPaperScanGuide(), 50);
+    };
+    const modeAssist = document.getElementById("paper-scan-mode-assist");
+    if (modeAssist) modeAssist.onclick = () => {
+      setPaperScanMode("assist");
+      if (state.paperScan) render();
+    };
+    const warpContinue = document.getElementById("paper-scan-warp-continue");
+    if (warpContinue) warpContinue.onclick = () => continuePaperScanAfterWarpPreview();
+    const switchClassic = document.getElementById("paper-scan-switch-classic");
+    if (switchClassic) switchClassic.onclick = () => switchPaperScanToClassicAndRetake();
     const apply = document.getElementById("paper-scan-apply");
     if (apply) apply.onclick = () => {
       document.querySelectorAll("[data-paper-qty]").forEach(inp => {
