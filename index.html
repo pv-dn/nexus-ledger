@@ -423,7 +423,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v78";
+const APP_BUILD = "20261201-v79";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -506,7 +506,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=78", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=79", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -1772,14 +1772,20 @@ function customerMatchesPaperGroup(customerName, groupText) {
 /** 紙から読んだ客先名 → マスタ客先の候補（グループ一致で加点） */
 function matchCustomersFromOcrText(ocrText, groupText) {
   const raw = cleanPaperCustomerOcrText(ocrText);
+  const lowQuality = isLowQualityCustomerOcr(raw);
   const list = (state.customers || []).map(c => c && c.name).filter(Boolean);
+  // 読み取りがゴミのときは誤候補を出さない
+  if (lowQuality) {
+    return { raw, group: cleanPaperGroupOcrText(groupText), chosen: null, candidates: [], lowQuality: true };
+  }
+  const minScore = 40;
   const scored = list
     .map(name => {
       let score = scoreCustomerNameMatch(raw, name);
       if (groupText && customerMatchesPaperGroup(name, groupText)) score = Math.min(100, score + 8);
       return { name, score };
     })
-    .filter(x => x.score >= 32)
+    .filter(x => x.score >= minScore)
     .sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name), "ja"));
   const best = scored[0] || null;
   const second = scored[1];
@@ -1788,7 +1794,7 @@ function matchCustomersFromOcrText(ocrText, groupText) {
   if (best && best.score >= 86) {
     if (!second || best.score - second.score >= 6 || best.score >= 94) chosen = best.name;
   }
-  return { raw, group: cleanPaperGroupOcrText(groupText), chosen, candidates: scored.slice(0, 15) };
+  return { raw, group: cleanPaperGroupOcrText(groupText), chosen, candidates: scored.slice(0, 15), lowQuality: false };
 }
 function contrastCanvas(cctx, w, h) {
   const idata = cctx.getImageData(0, 0, w, h);
@@ -1801,10 +1807,85 @@ function contrastCanvas(cctx, w, h) {
   }
   cctx.putImageData(idata, 0, 0);
 }
+function countJapaneseChars(s) {
+  return (String(s || "").match(/[\u3040-\u30ff\u4e00-\u9fff]/g) || []).length;
+}
+function isLowQualityCustomerOcr(s) {
+  const t = String(s || "").trim();
+  if (!t) return true;
+  const jp = countJapaneseChars(t);
+  const alnum = (t.match(/[A-Za-z0-9]/g) || []).length;
+  // 漢字がほぼ無く英数字ゴミだけのときは低品質
+  return jp < 2 || (jp < 4 && alnum > jp * 2);
+}
+async function rotateDataUrl(dataUrl, degrees) {
+  const deg = ((Number(degrees) || 0) % 360 + 360) % 360;
+  if (!deg) return dataUrl;
+  const img = await loadImageFromUrl(dataUrl);
+  const rad = deg * Math.PI / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const w = img.width;
+  const h = img.height;
+  const nw = Math.abs(w * cos) + Math.abs(h * sin);
+  const nh = Math.abs(w * sin) + Math.abs(h * cos);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(nw));
+  c.height = Math.max(1, Math.round(nh));
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(img, -w / 2, -h / 2);
+  return c.toDataURL("image/jpeg", 0.92);
+}
+/** 余白を除いた紙の外枠（黒い罫線）を探す */
+function findPaperContentBounds(img) {
+  const maxEdge = 420;
+  const scale = Math.min(1, maxEdge / Math.max(img.width, img.height, 1));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w, minY = h, maxX = 0, maxY = 0, hit = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const g = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+      if (g < 150) {
+        hit += 1;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (hit < 80 || maxX <= minX || maxY <= minY) {
+    return { x: 0, y: 0, w: img.width, h: img.height };
+  }
+  const pad = 0.01;
+  const x0 = Math.max(0, minX / w - pad);
+  const y0 = Math.max(0, minY / h - pad);
+  const x1 = Math.min(1, maxX / w + pad);
+  const y1 = Math.min(1, maxY / h + pad);
+  return {
+    x: Math.round(x0 * img.width),
+    y: Math.round(y0 * img.height),
+    w: Math.max(40, Math.round((x1 - x0) * img.width)),
+    h: Math.max(40, Math.round((y1 - y0) * img.height))
+  };
+}
 /**
  * 紙書式（確定）:
  * 1行目左＝グループ（例: Ｂ火25）／1行目右＝客先名（例: 九州熱中屋　大森LIVE2号店）
  * 2行目＝品名|点数|洗い|仕上げ|包装
+ * 余白・向きずれに強いよう、紙の外枠基準＋回転候補で読む
  */
 async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
   let Tesseract;
@@ -1813,17 +1894,31 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
   } catch (e) {
     throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
   }
-  // 客先名は小さめ文字なので解像度を多めに残す
-  const slimUrl = await shrinkDataUrlForOcr(dataUrl, 1600);
-  const img = await loadImageFromUrl(slimUrl);
-  const w = img.width;
-  const h = img.height;
 
-  const makeCrop = (xf, yf, wf, hf, zoom = 3) => {
-    const sx = Math.round(w * xf);
-    const sy = Math.round(h * yf);
-    const sw = Math.max(24, Math.round(w * wf));
-    const sh = Math.max(20, Math.round(h * hf));
+  let worker;
+  try {
+    worker = await Tesseract.createWorker("jpn+eng", 1, {
+      logger: m => {
+        if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.98, m.progress || 0));
+      }
+    });
+  } catch (e) {
+    try {
+      worker = await Tesseract.createWorker("eng", 1, {
+        logger: m => {
+          if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.98, m.progress || 0));
+        }
+      });
+    } catch (e2) {
+      throw new Error("客先名の読み取り準備に失敗しました。ネット接続を確認して再試行してください");
+    }
+  }
+
+  const recognizeCrop = async (img, bounds, xf, yf, wf, hf, zoom = 3) => {
+    const sx = bounds.x + Math.round(bounds.w * xf);
+    const sy = bounds.y + Math.round(bounds.h * yf);
+    const sw = Math.max(24, Math.round(bounds.w * wf));
+    const sh = Math.max(18, Math.round(bounds.h * hf));
     const cell = document.createElement("canvas");
     cell.width = sw * zoom;
     cell.height = sh * zoom;
@@ -1833,72 +1928,60 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
     cctx.imageSmoothingEnabled = true;
     cctx.drawImage(img, sx, sy, sw, sh, 0, 0, cell.width, cell.height);
     contrastCanvas(cctx, cell.width, cell.height);
-    return cell;
+    const res = await worker.recognize(cell);
+    return {
+      text: String(res && res.data && res.data.text || ""),
+      confidence: Number(res && res.data && res.data.confidence) || 0
+    };
   };
 
-  // 右＝客先名を複数切り方で試し、マスタに一番近い結果を採用
-  const customerCrops = [
-    [0.21, 0.006, 0.77, 0.065],
-    [0.18, 0.004, 0.80, 0.08],
-    [0.24, 0.01, 0.74, 0.055],
-    [0.16, 0.002, 0.82, 0.09]
-  ];
-  const groupCell = makeCrop(0.015, 0.006, 0.20, 0.065, 3);
-
-  let worker;
   try {
-    worker = await Tesseract.createWorker("jpn+eng", 1, {
-      logger: m => {
-        if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.95, m.progress || 0));
-      }
-    });
-  } catch (e) {
-    try {
-      worker = await Tesseract.createWorker("eng", 1, {
-        logger: m => {
-          if (m && m.status === "recognizing text" && onProgress) onProgress(Math.min(0.95, m.progress || 0));
+    try { await worker.setParameters({ tessedit_pageseg_mode: "7" }); } catch {}
+
+    const rotations = [0, 90, 270, 180];
+    const customerFracs = [
+      [0.22, 0.01, 0.76, 0.09],
+      [0.20, 0.005, 0.78, 0.12],
+      [0.25, 0.015, 0.72, 0.08]
+    ];
+    let best = {
+      groupText: "",
+      customerText: "",
+      score: -1,
+      jp: -1,
+      rotatedUrl: dataUrl,
+      rotation: 0
+    };
+
+    for (let ri = 0; ri < rotations.length; ri++) {
+      const rot = rotations[ri];
+      if (onProgress) onProgress(ri / rotations.length);
+      const url = await shrinkDataUrlForOcr(rot ? await rotateDataUrl(dataUrl, rot) : dataUrl, 1600);
+      const img = await loadImageFromUrl(url);
+      const bounds = findPaperContentBounds(img);
+
+      const groupRes = await recognizeCrop(img, bounds, 0.02, 0.01, 0.20, 0.10, 3);
+      const groupText = cleanPaperGroupOcrText(groupRes.text);
+
+      for (const [xf, yf, wf, hf] of customerFracs) {
+        const custRes = await recognizeCrop(img, bounds, xf, yf, wf, hf, 3);
+        const customerText = cleanPaperCustomerOcrText(custRes.text);
+        if (!customerText) continue;
+        const match = matchCustomersFromOcrText(customerText, groupText);
+        const top = match.candidates[0] ? match.candidates[0].score : 0;
+        const jp = countJapaneseChars(customerText);
+        const score = top + Math.min(18, jp * 2) + (custRes.confidence > 60 ? 4 : 0);
+        if (
+          score > best.score ||
+          (score === best.score && jp > best.jp) ||
+          (score === best.score && jp === best.jp && customerText.length > best.customerText.length)
+        ) {
+          best = { groupText, customerText, score, jp, rotatedUrl: url, rotation: rot };
         }
-      });
-    } catch (e2) {
-      throw new Error("客先名の読み取り準備に失敗しました。ネット接続を確認して再試行してください");
-    }
-  }
-  try {
-    // 1行テキスト想定
-    try {
-      await worker.setParameters({ tessedit_pageseg_mode: "7" });
-    } catch {}
-
-    if (onProgress) onProgress(0.08);
-    const groupRes = await worker.recognize(groupCell);
-    const groupText = cleanPaperGroupOcrText(groupRes && groupRes.data && groupRes.data.text);
-
-    let bestText = "";
-    let bestScore = -1;
-    let bestConf = -1;
-    for (let i = 0; i < customerCrops.length; i++) {
-      if (onProgress) onProgress(0.15 + (i / customerCrops.length) * 0.8);
-      const [xf, yf, wf, hf] = customerCrops[i];
-      const cell = makeCrop(xf, yf, wf, hf, 3);
-      const res = await worker.recognize(cell);
-      const text = cleanPaperCustomerOcrText(res && res.data && res.data.text);
-      if (!text) continue;
-      const match = matchCustomersFromOcrText(text, groupText);
-      const top = match.candidates[0] ? match.candidates[0].score : 0;
-      const conf = Number(res && res.data && res.data.confidence) || 0;
-      // マスタ照合スコア優先。同点ならOCR自信度・文字数
-      if (
-        top > bestScore ||
-        (top === bestScore && conf > bestConf) ||
-        (top === bestScore && conf === bestConf && text.length > bestText.length)
-      ) {
-        bestScore = top;
-        bestConf = conf;
-        bestText = text;
       }
     }
     if (onProgress) onProgress(1);
-    return { groupText, customerText: bestText };
+    return best;
   } finally {
     try { await worker.terminate(); } catch {}
   }
@@ -2115,30 +2198,33 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
   try {
     let detected = "";
     let detectedGroup = "";
-    let match = { raw: "", group: "", chosen: null, candidates: [] };
+    let workUrl = dataUrl;
+    let match = { raw: "", group: "", chosen: null, candidates: [], lowQuality: false };
     if (!skipCustomerOcr) {
       const header = await ocrPaperHeaderFromDataUrl(dataUrl, p => {
         setPaperScanProgress(`客先名を読み取り中… ${Math.round(p * 100)}%`, p * 0.22);
       });
       detected = header.customerText || "";
       detectedGroup = header.groupText || "";
+      workUrl = header.rotatedUrl || dataUrl;
       match = matchCustomersFromOcrText(detected, detectedGroup);
       if (state.paperScan) {
         state.paperScan.detectedCustomer = detected;
         state.paperScan.detectedGroup = detectedGroup;
+        state.paperScan.imageUrl = workUrl;
       }
     }
 
     let target = null;
     let autoBound = false;
-    if (match.chosen) {
+    if (!match.lowQuality && match.chosen) {
       target = match.chosen;
       autoBound = true;
     } else if (state.customer && state.items.length) {
       // 読めなかった／曖昧なときは、すでに選んでいる客先で続行
       target = state.customer;
       const alt = match.candidates && match.candidates[0];
-      if (alt && alt.name !== state.customer && alt.score >= 78) {
+      if (!match.lowQuality && alt && alt.name !== state.customer && alt.score >= 78) {
         target = alt.name;
         autoBound = true;
       }
@@ -2149,27 +2235,30 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       else if (!state.items.length) loadCustomerItems(target);
     }
 
-    if (!state.customer || !state.items.length) {
+    if (!state.customer || !state.items.length || match.lowQuality) {
       state.paperScan = {
         phase: "pickCustomer",
         busy: false,
         progress: 0,
-        imageUrl: dataUrl,
+        imageUrl: workUrl,
         camError: "",
         rows: [],
         // 絞り込みは空のまま（誤候補名で正解を隠さない）。候補はスコア順で上に出る
         pickQuery: "",
         detectedCustomer: detected,
         detectedGroup,
-        candidates: match.candidates || []
+        candidates: match.lowQuality ? [] : (match.candidates || []),
+        lowQuality: !!match.lowQuality
       };
       render();
       toast(
-        detected
-          ? `紙の客先「${detected}」とマスタが一致しません。紙の表記と客先名を揃えるか、一覧から選んでください`
-          : (state.customer && !state.items.length
-            ? "この客先に品目がありません。別の客先を選んでください"
-            : "紙の客先名が読めませんでした。客先を選んでください"),
+        match.lowQuality
+          ? "客先名をうまく読めませんでした。紙全体がまっすぐ入るように撮り直してください"
+          : (detected
+            ? `紙の客先「${detected}」とマスタが一致しません。紙の表記と客先名を揃えるか、一覧から選んでください`
+            : (state.customer && !state.items.length
+              ? "この客先に品目がありません。別の客先を選んでください"
+              : "紙の客先名が読めませんでした。客先を選んでください")),
         "error"
       );
       return;
@@ -2180,7 +2269,7 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       phase: "ocr",
       busy: true,
       progress: 0.22,
-      imageUrl: dataUrl,
+      imageUrl: workUrl,
       camError: "",
       rows: names.map(name => ({ name, qty: "", raw: "" })),
       detectedCustomer: detected,
@@ -2188,14 +2277,14 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       ocrStatus: "点数を読み取り中…"
     };
     render();
-    const rows = await ocrPaperTensuFromDataUrl(dataUrl, names, p => {
+    const rows = await ocrPaperTensuFromDataUrl(workUrl, names, p => {
       setPaperScanProgress(`点数を読み取り中… ${Math.round(p * 100)}%`, 0.22 + p * 0.78);
     });
     state.paperScan = {
       phase: "review",
       busy: false,
       progress: 1,
-      imageUrl: dataUrl,
+      imageUrl: workUrl,
       camError: "",
       rows,
       detectedCustomer: detected,
@@ -2301,26 +2390,32 @@ function renderPaperScanModal() {
           return `<button type="button" class="item-add-hit" data-paper-pick-cust="${esc(n)}"><div><div class="item-add-hit-title">${esc(n)}</div>${hint}</div><span style="font-size:12px;font-weight:700;color:#0288D1">選ぶ</span></button>`;
         }).join("")
       : `<div class="empty" style="padding:20px">${q ? "該当なし" : "客先がありません"}</div>`;
-    const detected = ps.detectedCustomer
-      ? `<div style="padding:8px 10px;margin:0 0 10px;background:#fff8e1;border:1px solid #f0c36d;border-radius:8px;font-size:13px;color:#854f0b;line-height:1.45">紙の客先名：<strong>${esc(ps.detectedCustomer)}</strong>${ps.detectedGroup ? `　／　グループ：<strong>${esc(ps.detectedGroup)}</strong>` : ""}<br><span style="font-size:12px">マスタの客先名と揃えると、次回から自動で紐づきます。</span></div>`
-      : `<div style="padding:8px 10px;margin:0 0 10px;background:#f5f7fa;border:1px solid #e0e6ef;border-radius:8px;font-size:12px;color:#5a7a90;line-height:1.45">紙の客先名（上段右）を読めませんでした。一覧から選んでください。${ps.detectedGroup ? `<br>グループ候補：${esc(ps.detectedGroup)}` : ""}</div>`;
+    const lowQ = !!ps.lowQuality;
+    const detected = lowQ
+      ? `<div style="padding:10px 12px;margin:0 0 10px;background:#fff5f5;border:1px solid #e8b4b4;border-radius:8px;font-size:13px;color:#a33;line-height:1.5">客先名をうまく読めませんでした。<br><span style="font-size:12px">紙全体が枠にまっすぐ入るように、もう一度撮ってください（斜め・真っ暗・切れは苦手です）。</span>${ps.detectedCustomer ? `<br><span style="font-size:11px;color:#888">読み取り結果: ${esc(ps.detectedCustomer)}</span>` : ""}</div>`
+      : (ps.detectedCustomer
+        ? `<div style="padding:8px 10px;margin:0 0 10px;background:#fff8e1;border:1px solid #f0c36d;border-radius:8px;font-size:13px;color:#854f0b;line-height:1.45">紙の客先名：<strong>${esc(ps.detectedCustomer)}</strong>${ps.detectedGroup ? `　／　グループ：<strong>${esc(ps.detectedGroup)}</strong>` : ""}<br><span style="font-size:12px">マスタの客先名と揃えると、次回から自動で紐づきます。</span></div>`
+        : `<div style="padding:8px 10px;margin:0 0 10px;background:#f5f7fa;border:1px solid #e0e6ef;border-radius:8px;font-size:12px;color:#5a7a90;line-height:1.45">紙の客先名（上段右）を読めませんでした。一覧から選ぶか、撮り直してください。${ps.detectedGroup ? `<br>グループ候補：${esc(ps.detectedGroup)}` : ""}</div>`);
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="客先を選んで読み取り">
         <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:10px">
           <button type="button" class="paper-scan-btn-back" id="paper-scan-cancel" style="background:#f0f4f8;color:#1a4a62;border-color:#9fc4de">← 戻る</button>
           <div style="flex:1;min-width:0">
-            <h3 style="font-size:17px;margin:0 0 6px">客先を選んで読み取り</h3>
-            <p style="font-size:12px;color:#5a7a90;margin:0;line-height:1.5">自動で特定できなかったので、手動で客先を選んでください。</p>
+            <h3 style="font-size:17px;margin:0 0 6px">${lowQ ? "もう一度撮影してください" : "客先を選んで読み取り"}</h3>
+            <p style="font-size:12px;color:#5a7a90;margin:0;line-height:1.5">${lowQ ? "読み取りが不安定です。撮り直すか、下の一覧から客先を選んでください。" : "自動で特定できなかったので、手動で客先を選んでください。"}</p>
           </div>
         </div>
         ${detected}
-        ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:120px;margin-bottom:10px">` : ""}
+        ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:min(28vh,220px);width:100%;object-fit:contain;margin-bottom:10px;background:#111">` : ""}
+        <div class="paper-scan-actions" style="justify-content:stretch;margin:0 0 12px;gap:8px">
+          <button type="button" class="btn btn-primary" id="paper-scan-retake" style="flex:1;min-height:52px;font-size:17px;font-weight:900">もう一度撮る</button>
+        </div>
         <input type="search" id="paper-scan-pick-q" value="${esc(ps.pickQuery || "")}" placeholder="客先名で絞り込み" style="width:100%;padding:10px 12px;border:1px solid #c5d6e4;border-radius:8px;font-size:14px;margin-bottom:10px;box-sizing:border-box">
-        <div class="paper-scan-rows" style="max-height:min(42vh,360px);overflow:auto">${list}</div>
+        <div class="paper-scan-rows" style="max-height:min(36vh,320px);overflow:auto">${list}</div>
         <div class="paper-scan-actions" style="justify-content:space-between;align-items:center">
           <button type="button" class="btn btn-ghost" id="paper-scan-cancel-bottom">← 戻る</button>
-          <button type="button" class="btn btn-primary" id="paper-scan-retake" style="min-width:min(220px,55vw);font-weight:800">次の紙を撮る</button>
+          <button type="button" class="btn btn-ghost" id="paper-scan-retake-bottom" style="font-weight:800">次の紙を撮る</button>
         </div>
       </div>
     </div>`;
@@ -4664,11 +4759,14 @@ function render() {
     if (cancel) cancel.onclick = () => closePaperScan();
     const cancelBottom = document.getElementById("paper-scan-cancel-bottom");
     if (cancelBottom) cancelBottom.onclick = () => closePaperScan();
-    const retake = document.getElementById("paper-scan-retake");
-    if (retake) retake.onclick = () => {
+    const retakeFn = () => {
       stopPaperScanCamera();
       openPaperScanPicker();
     };
+    const retake = document.getElementById("paper-scan-retake");
+    if (retake) retake.onclick = retakeFn;
+    const retakeBottom = document.getElementById("paper-scan-retake-bottom");
+    if (retakeBottom) retakeBottom.onclick = retakeFn;
     const shutter = document.getElementById("paper-scan-shutter");
     if (shutter) shutter.onclick = () => capturePaperScanFromVideo();
     const pickFile = document.getElementById("paper-scan-pick-file");
