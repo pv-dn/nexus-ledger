@@ -166,8 +166,10 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .paper-scan-panel.camera-mode .paper-scan-cam-copy{flex:1;min-width:0}
 .paper-scan-btn-back{flex:0 0 auto;min-width:96px;min-height:48px;padding:10px 14px;border:2px solid rgba(255,255,255,.55);border-radius:10px;background:rgba(255,255,255,.16);color:#fff;font-size:16px;font-weight:800;font-family:inherit;cursor:pointer}
 .paper-scan-btn-back:active{transform:scale(.97)}
-.paper-scan-panel.camera-mode .paper-scan-video-wrap{position:relative;flex:1 1 auto;min-height:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000;overflow:hidden}
-.paper-scan-panel.camera-mode .paper-scan-video{width:100%;height:100%;max-height:none;object-fit:contain;background:#000}
+.paper-scan-panel.camera-mode .paper-scan-video-wrap{position:relative;flex:1 1 auto;min-height:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000;overflow:hidden;touch-action:manipulation;cursor:crosshair}
+.paper-scan-panel.camera-mode .paper-scan-video{width:100%;height:100%;max-height:none;object-fit:contain;background:#000;pointer-events:none}
+.paper-scan-focus-reticle{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border:2px solid #FF9100;border-radius:10px;box-shadow:0 0 0 1px rgba(0,0,0,.35);pointer-events:none;z-index:5;opacity:0;transform:scale(1.25);transition:opacity .15s ease,transform .35s ease}
+.paper-scan-focus-reticle.is-on{opacity:1;transform:scale(1)}
 .paper-scan-guide{position:absolute;pointer-events:none;z-index:2;box-sizing:border-box;box-shadow:0 0 0 9999px rgba(0,0,0,.52)}
 .paper-scan-guide img{width:100%;height:100%;display:block;opacity:.82;object-fit:fill}
 .paper-scan-track{position:absolute;pointer-events:none;z-index:2;overflow:visible;display:none}
@@ -488,7 +490,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v97-closeup-focus";
+const APP_BUILD = "20261201-v98-tap-focus";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +580,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=97", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=98", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2502,24 +2504,35 @@ async function startPaperScanCamera() {
     render();
     return;
   }
-  // 端末が許す最大解像度へ引き上げ（実解像度を活かす）
+  // 端末が許す最大解像度へ引き上げ＋可能なら連続AF
   try {
     const track = _paperScanStream.getVideoTracks && _paperScanStream.getVideoTracks()[0];
     const caps = track && track.getCapabilities ? track.getCapabilities() : null;
-    if (track && caps && caps.width && caps.height && caps.width.max && caps.height.max) {
-      await track.applyConstraints({
-        width: { ideal: caps.width.max },
-        height: { ideal: caps.height.max }
-      }).catch(() => {});
+    if (track && caps) {
+      const adv = {};
+      if (caps.width && caps.height && caps.width.max && caps.height.max) {
+        adv.width = { ideal: caps.width.max };
+        adv.height = { ideal: caps.height.max };
+      }
+      const modes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+      if (modes.includes("continuous")) adv.focusMode = "continuous";
+      else if (modes.includes("single-shot")) adv.focusMode = "single-shot";
+      if (Object.keys(adv).length) {
+        await track.applyConstraints(Object.keys(adv).some(k => k === "focusMode")
+          ? { width: adv.width, height: adv.height, advanced: [{ focusMode: adv.focusMode }] }
+          : { width: adv.width, height: adv.height }
+        ).catch(() => {});
+      }
     }
   } catch (e) {
-    console.warn("max resolution applyConstraints skipped", e);
+    console.warn("max resolution / focus applyConstraints skipped", e);
   }
   const video = document.getElementById("paper-scan-video");
   if (video) {
     video.srcObject = _paperScanStream;
     const onReady = () => {
       layoutPaperScanGuide();
+      bindPaperScanTapFocus();
       if (getPaperScanMode() === "assist") startPaperScannerLoop();
     };
     video.onloadedmetadata = onReady;
@@ -2535,6 +2548,133 @@ function captureFullFrameFromVideo(video) {
   canvas.height = video.videoHeight;
   canvas.getContext("2d").drawImage(video, 0, 0);
   return canvas.toDataURL("image/jpeg", 0.95);
+}
+
+/** object-fit:contain の映像上のタップ → 正規化座標(0..1) */
+function videoTapToNormPoint(video, clientX, clientY) {
+  if (!video || !video.videoWidth || !video.videoHeight) return null;
+  const rect = video.getBoundingClientRect();
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(rect.width / vw, rect.height / vh);
+  const dispW = vw * scale;
+  const dispH = vh * scale;
+  const offX = rect.left + (rect.width - dispW) / 2;
+  const offY = rect.top + (rect.height - dispH) / 2;
+  const x = (clientX - offX) / dispW;
+  const y = (clientY - offY) / dispH;
+  if (x < 0 || y < 0 || x > 1 || y > 1) return null;
+  return {
+    x: Math.min(1, Math.max(0, x)),
+    y: Math.min(1, Math.max(0, y)),
+    screenX: clientX,
+    screenY: clientY
+  };
+}
+
+function showPaperScanFocusReticle(wrap, clientX, clientY) {
+  if (!wrap) return;
+  let el = wrap.querySelector(".paper-scan-focus-reticle");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "paper-scan-focus-reticle";
+    el.setAttribute("aria-hidden", "true");
+    wrap.appendChild(el);
+  }
+  const rect = wrap.getBoundingClientRect();
+  el.style.left = `${clientX - rect.left}px`;
+  el.style.top = `${clientY - rect.top}px`;
+  el.classList.remove("is-on");
+  void el.offsetWidth;
+  el.classList.add("is-on");
+  clearTimeout(showPaperScanFocusReticle._t);
+  showPaperScanFocusReticle._t = setTimeout(() => {
+    try { el.classList.remove("is-on"); } catch {}
+  }, 900);
+}
+
+/**
+ * スマホ同様、映像をタップしてピント合わせを試みる。
+ * pointsOfInterest 対応端末では位置指定、非対応でも single-shot / continuous で再AF。
+ */
+async function requestPaperScanTapFocus(clientX, clientY) {
+  const video = document.getElementById("paper-scan-video");
+  const wrap = video && video.parentElement;
+  if (!video || !_paperScanStream) return { ok: false, reason: "no_camera" };
+  const pt = videoTapToNormPoint(video, clientX, clientY);
+  if (!pt) return { ok: false, reason: "outside_video" };
+  if (wrap) showPaperScanFocusReticle(wrap, clientX, clientY);
+
+  const track = _paperScanStream.getVideoTracks && _paperScanStream.getVideoTracks()[0];
+  if (!track || track.readyState !== "live") return { ok: false, reason: "no_track" };
+
+  let caps = {};
+  try { caps = track.getCapabilities ? track.getCapabilities() : {}; } catch {}
+  const modes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+  const canPoi = !!(caps.pointsOfInterest || (navigator.mediaDevices.getSupportedConstraints && navigator.mediaDevices.getSupportedConstraints().pointsOfInterest));
+  const canSingle = modes.includes("single-shot");
+  const canCont = modes.includes("continuous");
+
+  const hint = document.getElementById("paper-scan-cam-hint");
+  const setHint = msg => {
+    if (hint && state.paperScan && state.paperScan.phase === "camera" && !state.paperScan.camError) {
+      hint.textContent = msg;
+    }
+  };
+
+  try {
+    if (canPoi && (canSingle || canCont || modes.length)) {
+      await track.applyConstraints({
+        advanced: [{
+          pointsOfInterest: [{ x: pt.x, y: pt.y }],
+          focusMode: canSingle ? "single-shot" : (canCont ? "continuous" : modes[0])
+        }]
+      });
+      setHint("タップ位置にピント合わせ中…合ったらシャッター");
+      return { ok: true, mode: "pointsOfInterest", x: pt.x, y: pt.y };
+    }
+    if (canSingle) {
+      await track.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
+      setHint("ピントを合わせ直しています…合ったらシャッター");
+      return { ok: true, mode: "single-shot" };
+    }
+    if (canCont) {
+      // continuous の付け直しで再AFを誘発（位置指定不可端末向け）
+      await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+      setHint("ピントを合わせ直しています…合ったらシャッター");
+      return { ok: true, mode: "continuous-refresh" };
+    }
+    setHint("この端末はタップAF非対応です。台帳に寄ってピントが合う位置で撮ってください");
+    return { ok: false, reason: "unsupported" };
+  } catch (e) {
+    console.warn("[PaperScan] tap focus failed", e);
+    setHint("ピント操作に失敗しました。少し動かしてから、もう一度タップしてみてください");
+    return { ok: false, reason: "apply_failed" };
+  }
+}
+
+function bindPaperScanTapFocus() {
+  const wrap = document.querySelector(".paper-scan-panel.camera-mode .paper-scan-video-wrap");
+  if (!wrap || wrap.dataset.focusBound === "1") return;
+  wrap.dataset.focusBound = "1";
+  let lastTapAt = 0;
+  const onTap = e => {
+    if (!state.paperScan || state.paperScan.phase !== "camera") return;
+    if (state.paperScan.camError) return;
+    // シャッター等のボタンは除外
+    if (e.target && e.target.closest && e.target.closest("button")) return;
+    const now = Date.now();
+    if (now - lastTapAt < 450) return;
+    lastTapAt = now;
+    const t = e.changedTouches && e.changedTouches[0];
+    const x = t ? t.clientX : e.clientX;
+    const y = t ? t.clientY : e.clientY;
+    if (x == null || y == null) return;
+    if (e.cancelable) e.preventDefault();
+    requestPaperScanTapFocus(x, y);
+  };
+  wrap.addEventListener("click", onTap);
+  wrap.addEventListener("touchend", onTap, { passive: false });
 }
 function captureGuideCropFromVideo(video) {
   const gr = getPaperGuideRect(video.videoWidth, video.videoHeight);
@@ -3105,8 +3245,8 @@ function renderPaperScanModal() {
     const assist = trialOk && mode === "assist";
     const custHint = assist
       ? (state.customer
-        ? `客先「${esc(state.customer)}」の台帳へ。ピントが合う範囲で、できる限りアップ（四隅が欠けない程度）。オレンジ枠はカメラが紙を追う目安で、枠に合わせる必要はありません。`
-        : "ピントが合う範囲で、できる限りアップしてください。四隅が画面内に入ればOK。枠に人が合わせる必要はありません。")
+        ? `客先「${esc(state.customer)}」の台帳へ。画面をタップしてピントを合わせ、四隅が欠けない範囲でアップ撮影。オレンジ枠は目安で、枠に合わせる必要はありません。`
+        : "画面をタップしてピントを合わせ、四隅が欠けない範囲でアップしてください。枠に人が合わせる必要はありません。")
       : (state.customer
         ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
         : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
@@ -3131,7 +3271,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "アップ優先：四隅が見え・ピントが合えばシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "台帳をタップしてピント → アップで四隅が見えたらシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -5746,6 +5886,7 @@ function render() {
       }
       layoutPaperScanGuide();
       setTimeout(layoutPaperScanGuide, 120);
+      bindPaperScanTapFocus();
       if (getPaperScanMode() === "assist") {
         setTimeout(() => startPaperScannerLoop(), 80);
       } else {
