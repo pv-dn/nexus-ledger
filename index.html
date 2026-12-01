@@ -423,7 +423,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v77";
+const APP_BUILD = "20261201-v78";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -506,7 +506,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=77", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=78", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2307,14 +2307,20 @@ function renderPaperScanModal() {
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="客先を選んで読み取り">
-        <h3 style="font-size:17px;margin:0 0 6px">客先を選んで読み取り</h3>
-        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">自動で特定できなかったので、手動で客先を選んでください。</p>
+        <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:10px">
+          <button type="button" class="paper-scan-btn-back" id="paper-scan-cancel" style="background:#f0f4f8;color:#1a4a62;border-color:#9fc4de">← 戻る</button>
+          <div style="flex:1;min-width:0">
+            <h3 style="font-size:17px;margin:0 0 6px">客先を選んで読み取り</h3>
+            <p style="font-size:12px;color:#5a7a90;margin:0;line-height:1.5">自動で特定できなかったので、手動で客先を選んでください。</p>
+          </div>
+        </div>
         ${detected}
         ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:120px;margin-bottom:10px">` : ""}
         <input type="search" id="paper-scan-pick-q" value="${esc(ps.pickQuery || "")}" placeholder="客先名で絞り込み" style="width:100%;padding:10px 12px;border:1px solid #c5d6e4;border-radius:8px;font-size:14px;margin-bottom:10px;box-sizing:border-box">
         <div class="paper-scan-rows" style="max-height:min(42vh,360px);overflow:auto">${list}</div>
-        <div class="paper-scan-actions">
-          <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
+        <div class="paper-scan-actions" style="justify-content:space-between;align-items:center">
+          <button type="button" class="btn btn-ghost" id="paper-scan-cancel-bottom">← 戻る</button>
+          <button type="button" class="btn btn-primary" id="paper-scan-retake" style="min-width:min(220px,55vw);font-weight:800">次の紙を撮る</button>
         </div>
       </div>
     </div>`;
@@ -4656,6 +4662,13 @@ function render() {
   if (state.paperScan) {
     const cancel = document.getElementById("paper-scan-cancel");
     if (cancel) cancel.onclick = () => closePaperScan();
+    const cancelBottom = document.getElementById("paper-scan-cancel-bottom");
+    if (cancelBottom) cancelBottom.onclick = () => closePaperScan();
+    const retake = document.getElementById("paper-scan-retake");
+    if (retake) retake.onclick = () => {
+      stopPaperScanCamera();
+      openPaperScanPicker();
+    };
     const shutter = document.getElementById("paper-scan-shutter");
     if (shutter) shutter.onclick = () => capturePaperScanFromVideo();
     const pickFile = document.getElementById("paper-scan-pick-file");
