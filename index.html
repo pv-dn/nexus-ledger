@@ -425,7 +425,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v82";
+const APP_BUILD = "20261201-v83";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -2602,7 +2602,7 @@ function renderPaperScanModal() {
         <div class="paper-scan-video-wrap">
           <video id="paper-scan-video" class="paper-scan-video" playsinline muted autoplay></video>
           <div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
-            <img src="${PAPER_FORM.templateUrl}?v=82" alt="">
+            <img src="${PAPER_FORM.templateUrl}?v=83" alt="">
           </div>
           <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "オレンジのテンプレートに紙を合わせて「シャッター」"}</div>
         </div>
