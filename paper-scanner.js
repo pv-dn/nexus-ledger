@@ -176,6 +176,7 @@
           stale: status === "stale",
           trackMode,
           corners: smoothCorners,
+          meta: (lastLive && lastLive.meta) || null,
           stats: { ...stats }
         });
       } catch {}

@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v96-near-hires";
+const APP_BUILD = "20261201-v97-closeup-focus";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=96", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=97", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2423,10 +2423,20 @@ function startPaperScannerLoop() {
         const hint = document.getElementById("paper-scan-cam-hint");
         if (!hint || !state.paperScan || state.paperScan.phase !== "camera") return;
         if (state.paperScan.camError) return;
-        // Phase A: 追従枠が主。文言は最小限（詳細ガイドは Phase B）
-        if (snap.status === "live") hint.textContent = "台帳を追従中。そのまま「シャッター」";
-        else if (snap.status === "stale") hint.textContent = "台帳をつかみ直しています…";
-        else hint.textContent = "台帳全体が映るように向けてください";
+        const area = snap && snap.meta && Number(snap.meta.areaRatio);
+        if (snap.status === "live") {
+          if (area > 0 && area < 0.40) {
+            hint.textContent = "もう少し近づくと文字が読みやすいです（四隅は画面内に）";
+          } else if (area >= 0.55) {
+            hint.textContent = "良い距離です。ピントが合っていればシャッター";
+          } else {
+            hint.textContent = "追従中。可能ならもう少し近づいてシャッター";
+          }
+        } else if (snap.status === "stale") {
+          hint.textContent = "台帳をつかみ直しています…四隅が見える位置で";
+        } else {
+          hint.textContent = "近づいて大きく写し、四隅が欠けない位置へ（枠に合わせなくてOK）";
+        }
       }
     });
   } catch (e) {
@@ -2469,6 +2479,7 @@ async function startPaperScanCamera() {
   // 読み取り部品を先に取りにいく（初回はネットが必要）
   ensureTesseract().catch(() => {});
   const tries = [
+    { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } },
     { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1440 } } },
     { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } },
     { audio: false, video: { facingMode: "environment" } },
@@ -2491,6 +2502,19 @@ async function startPaperScanCamera() {
     render();
     return;
   }
+  // 端末が許す最大解像度へ引き上げ（実解像度を活かす）
+  try {
+    const track = _paperScanStream.getVideoTracks && _paperScanStream.getVideoTracks()[0];
+    const caps = track && track.getCapabilities ? track.getCapabilities() : null;
+    if (track && caps && caps.width && caps.height && caps.width.max && caps.height.max) {
+      await track.applyConstraints({
+        width: { ideal: caps.width.max },
+        height: { ideal: caps.height.max }
+      }).catch(() => {});
+    }
+  } catch (e) {
+    console.warn("max resolution applyConstraints skipped", e);
+  }
   const video = document.getElementById("paper-scan-video");
   if (video) {
     video.srcObject = _paperScanStream;
@@ -2510,7 +2534,7 @@ function captureFullFrameFromVideo(video) {
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   canvas.getContext("2d").drawImage(video, 0, 0);
-  return canvas.toDataURL("image/jpeg", 0.92);
+  return canvas.toDataURL("image/jpeg", 0.95);
 }
 function captureGuideCropFromVideo(video) {
   const gr = getPaperGuideRect(video.videoWidth, video.videoHeight);
@@ -2738,7 +2762,7 @@ async function runPaperWarpAssistFromDataUrl(dataUrl, opts) {
           itemRowH: PAPER_FORM.itemRowH
         },
         detectMaxEdge: useOpenCv ? 960 : 720,
-        outMaxEdge: 2200,
+        outMaxEdge: 2800,
         useOpenCv: !!useOpenCv,
         openCvInitMs: 10000,
         openCvDetectMs: 6000,
@@ -3081,8 +3105,8 @@ function renderPaperScanModal() {
     const assist = trialOk && mode === "assist";
     const custHint = assist
       ? (state.customer
-        ? `客先「${esc(state.customer)}」の台帳へ。近づいて大きく写してOK（四隅が見えれば検出します）。オレンジ枠は目安で、枠に人側が合わせる必要はありません。`
-        : "台帳へ近づいて大きく写してください。四隅が見えればOK。オレンジ枠はカメラが紙を追う目安です（人が枠に合わせなくて大丈夫）。")
+        ? `客先「${esc(state.customer)}」の台帳へ。ピントが合う範囲で、できる限りアップ（四隅が欠けない程度）。オレンジ枠はカメラが紙を追う目安で、枠に合わせる必要はありません。`
+        : "ピントが合う範囲で、できる限りアップしてください。四隅が画面内に入ればOK。枠に人が合わせる必要はありません。")
       : (state.customer
         ? `客先「${esc(state.customer)}」の紙を、オレンジの枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
         : "オレンジの枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。");
@@ -3107,7 +3131,7 @@ function renderPaperScanModal() {
           ${assist ? "" : `<div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
             <img src="${PAPER_FORM.templateUrl}?v=84" alt="">
           </div>`}
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "近いほど文字が読みやすいです。四隅が見えたらシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : (assist ? "アップ優先：四隅が見え・ピントが合えばシャッター（枠は目安）" : "オレンジのテンプレートに紙を合わせて「シャッター」")}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>

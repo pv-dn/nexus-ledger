@@ -39,10 +39,19 @@ await page.waitForFunction(() => window.PaperWarp);
 const dataUrl = "data:image/jpeg;base64," + fs.readFileSync(FIXTURE).toString("base64");
 const result = await page.evaluate(async url => window.PaperWarp.detectAndWarp(url, {
   aspect: 0.8129,
-  form: { bodyTop: 0.102, tensuX: 0.296, aspect: 0.8129 },
+  form: {
+    aspect: 0.8129,
+    bodyTop: 0.102,
+    tensuX: 0.296,
+    group: { x: 0.00, y: 0.00, w: 0.296, h: 0.060 },
+    customer: { x: 0.296, y: 0.00, w: 0.705, h: 0.060 },
+    itemNameX: 0.00,
+    itemNameW: 0.296,
+    itemRowH: 0.0449
+  },
   useOpenCv: false,
   detectMaxEdge: 720,
-  outMaxEdge: 1600
+  outMaxEdge: 2800
 }), dataUrl);
 
 const outDir = path.join(ROOT, "local-fixtures", "paper-warp");

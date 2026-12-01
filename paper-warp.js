@@ -374,7 +374,8 @@
     const fillRatio = ((maxX - minX + 1) * (contentBottom - contentTop + 1)) / (w * h);
     const maxMargin = Math.max(margins.t, margins.b, margins.l, margins.r);
     // PAPER_FORM は上端＝客先行前提。上余白が大きいと領域が全部ずれる
-    const ok = fillRatio >= 0.80 && maxMargin <= 0.08 && margins.t <= 0.035 && margins.b <= 0.05;
+    // 近接アップでは下端のわずかな余白が出やすい。甘すぎる soft_pass にはしない
+    const ok = fillRatio >= 0.78 && maxMargin <= 0.10 && margins.t <= 0.04 && margins.b <= 0.10;
     return {
       ok,
       fillRatio: Math.round(fillRatio * 1000) / 1000,
@@ -512,29 +513,92 @@
     const area = polygonArea(pts);
     const frameArea = frameW * frameH;
     const areaRatio = area / frameArea;
-    // 小さすぎのみ却下。画面いっぱい（近距離）は OCR に有利なので許可する
-    if (areaRatio < (loose ? 0.04 : 0.07)) return { score: 0, reason: "too_small" };
-    // 旧: >0.98 で too_large → 近づくと枠が消えて遠ざかざるを得なかった
-    if (areaRatio > 0.9995) return { score: 0, reason: "too_large" };
+    // 遠すぎのみ却下。画面いっぱい〜端すれすれは OCR 向けに許可（too_large は設けない）
+    if (areaRatio < (loose ? 0.04 : 0.06)) return { score: 0, reason: "too_small" };
     const { aspect } = quadAspect(pts);
     const aspectErr = Math.abs(aspect - targetAspect) / targetAspect;
-    if (aspectErr > (loose ? 0.62 : 0.50)) return { score: 0, reason: "bad_aspect" };
-    // 端接触: 小さい紙が端に張り付くのは欠け疑い。大きい紙が端に触れるのは近接撮影で正常
-    const margin = Math.min(frameW, frameH) * 0.006;
+    if (aspectErr > (loose ? 0.65 : 0.52)) return { score: 0, reason: "bad_aspect" };
+    // 端接触: 小さい紙の欠けだけ弾く。大きい紙が端に触れるのは近接の正常形
+    const margin = Math.min(frameW, frameH) * 0.004;
     let edgeTouch = 0;
     for (const p of pts) {
       if (p[0] <= margin || p[1] <= margin || p[0] >= frameW - 1 - margin || p[1] >= frameH - 1 - margin) edgeTouch += 1;
     }
-    if (edgeTouch >= 3 && areaRatio < 0.55) return { score: 0, reason: "clipped" };
+    if (edgeTouch >= 3 && areaRatio < 0.45) return { score: 0, reason: "clipped" };
 
-    let score = 30;
-    // 近いほど画素が稼げるので面積を加点（カメラが紙に寄る方針）
-    score += Math.min(45, areaRatio * 55);
-    // 台帳票の縦横比に近いものを強く優先（机・下敷き誤検出の抑制）
-    score += Math.max(0, 40 - aspectErr * 90);
-    if (areaRatio < 0.55) score -= edgeTouch * 8;
-    else score -= edgeTouch * 2;
+    let score = 28;
+    // 撮影距離設計: 面積が大きいほど加点（文字を大きく写す）
+    // アップ優先だが、机ごと大きく取った誤検出が常に首位に来ないよう上限を抑える
+    score += Math.min(48, areaRatio * 58);
+    if (areaRatio >= 0.55) score += 10;
+    if (areaRatio >= 0.72) score += 8;
+    // 台帳票の縦横比に近いものを優先
+    score += Math.max(0, 38 - aspectErr * 90);
+    if (areaRatio < 0.45) score -= edgeTouch * 10;
+    else if (areaRatio < 0.65) score -= edgeTouch * 3;
+    // 遠すぎ候補は残すが順位を下げる（完全却下は area 下限のみ）
+    if (areaRatio < 0.28) score -= 25;
+    else if (areaRatio < 0.40) score -= 10;
     return { score, reason: "ok", areaRatio, aspect, aspectErr };
+  }
+
+  /**
+   * ピンボケ判定（Laplacian 分散の簡易版）。
+   * 罫線のある上〜中帯を見て、ぼやけ成功を防ぐ。
+   */
+  function measureSharpness(canvas) {
+    const w = canvas.width | 0;
+    const h = canvas.height | 0;
+    if (w < 40 || h < 40) {
+      return { ok: false, variance: 0, reason: "blurry" };
+    }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const x0 = Math.floor(w * 0.06);
+    const y0 = Math.floor(h * 0.05);
+    const rw = Math.max(16, Math.floor(w * 0.88));
+    const rh = Math.max(16, Math.floor(h * 0.42));
+    let id;
+    try {
+      id = ctx.getImageData(x0, y0, rw, rh);
+    } catch {
+      return { ok: false, variance: 0, reason: "blurry" };
+    }
+    const step = Math.max(1, Math.floor(Math.min(rw, rh) / 120));
+    const gray = [];
+    for (let y = 0; y < rh; y += step) {
+      for (let x = 0; x < rw; x += step) {
+        const i = (y * rw + x) * 4;
+        gray.push(id.data[i] * 0.299 + id.data[i + 1] * 0.587 + id.data[i + 2] * 0.114);
+      }
+    }
+    const cols = Math.ceil(rw / step);
+    const rows = Math.ceil(rh / step);
+    let sum = 0;
+    let sumSq = 0;
+    let n = 0;
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < cols - 1; x++) {
+        const i = y * cols + x;
+        const lap =
+          -4 * gray[i] +
+          gray[i - 1] +
+          gray[i + 1] +
+          gray[i - cols] +
+          gray[i + cols];
+        sum += lap;
+        sumSq += lap * lap;
+        n += 1;
+      }
+    }
+    const mean = n ? sum / n : 0;
+    const variance = n ? Math.max(0, sumSq / n - mean * mean) : 0;
+    // 実機の合焦台帳はおおむね数十〜数百。極端なボケだけ落とす
+    const ok = variance >= 18;
+    return {
+      ok,
+      variance: Math.round(variance * 10) / 10,
+      reason: ok ? "sharp_ok" : "blurry"
+    };
   }
 
   /** 3x3 連立（ガウス消去）でホモグラフィ係数 */
@@ -788,13 +852,17 @@
       case "too_large":
       case "clipped":
       case "out_of_bounds":
-        return "紙の端が切れています。四隅がすべて見えるように少し引いて撮ってください。";
+        return "紙の端が切れています。四隅がすべて見える位置まで、少しだけ引いてください。";
+      case "too_far":
+        return "台帳が小さく写っています。文字が読めるよう、もう少し近づいて四隅が入る範囲で撮ってください。";
+      case "blurry":
+        return "ピントが合っていないようです。台帳にピントが合ってから、近づいて撮ってください。";
       case "bad_aspect":
       case "structure_mismatch":
         return "台帳票以外の四角を拾った可能性があります。紙全体が入るように撮ってください。";
       case "loose_crop":
       case "top_margin":
-        return "紙の外の余白が多く残っています。もう一度、紙全体がはっきり入るように撮ってください。";
+        return "紙の外の余白が多く残っています。もう少し近づいて、台帳が大きく写るように撮ってください。";
       case "not_convex":
       case "no_quad":
         return "紙を自動で特定できませんでした。四隅が見える位置から、もう一度撮ってください。";
@@ -802,7 +870,7 @@
         // OpenCVは補助。主メッセージは紙検出失敗として扱う
         return "紙を自動で特定できませんでした。四隅が入るように撮り直してください。";
       case "regions_mismatch":
-        return "客先名などの位置が合いませんでした。紙全体がまっすぐ入るように撮り直してください。";
+        return "客先名などの位置が合いませんでした。紙全体が入るように撮り直してください。";
       case "orientation_uncertain":
         return "台帳の上下が特定できませんでした。もう一度、紙全体が入るように撮ってください。";
       default:
@@ -860,8 +928,13 @@
     let score = 0;
     // 縦横比が合わない向きは強く減点（90度誤補正の文字つぶれ防止）
     score += aspectFit * 55;
-    score += structure.headerLineScore * 35;
-    score += structure.vLineScore * 35;
+    score += structure.headerLineScore * 42;
+    score += structure.vLineScore * 30;
+    // ヘッダ罫が上にある向きを優遇（180度誤正立の抑制）
+    if (structure.headerLineScore >= 0.55 && structure.headerLineScore >= structure.vLineScore * 0.85) {
+      score += 16;
+    }
+    if (structure.headerLineScore < 0.35) score -= 36;
     if (structure.ok) score += 12;
     // 両方そこそこある向きを優先（片方だけ突出は誤向きが多い）
     const bal = 1 - Math.min(1, Math.abs(structure.headerLineScore - structure.vLineScore) * 1.2);
@@ -1092,7 +1165,7 @@
       aspect
     };
     const detectMaxEdge = Number(opts && opts.detectMaxEdge) || 960;
-    const outMaxEdge = Number(opts && opts.outMaxEdge) || 1600;
+    const outMaxEdge = Number(opts && opts.outMaxEdge) || 2800;
     const wantOpenCv = opts && opts.useOpenCv !== false;
 
     let img;
@@ -1207,18 +1280,20 @@
     }
 
     const inv = 1 / det.scale;
-    const tryList = ranked.slice(0, 5);
+    // 上位を多めに試し、面積が大きい誤候補のあとにある正しい blob も拾う
+    const tryList = ranked.slice(0, 12);
     let lastFail = null;
     const orientRots = [0, 90, 180, 270];
 
-    // 出力は常に帳票の縦長比（横向き撮影でも warp 先で正立・正しい縦横比）
+    // 出力は常に帳票の縦長比。ソース画素数をできるだけ落とさない（アップ撮影を活かす）
     function formOutputSize(cornersFull) {
       const top = edgeLen(cornersFull[0], cornersFull[1]);
       const left = edgeLen(cornersFull[0], cornersFull[3]);
       const longEdge = Math.max(top, left);
-      let outH = Math.min(outMaxEdge, Math.max(1100, Math.round(longEdge)));
+      // 近いほど longEdge が大きい → 高解像度のまま出力
+      let outH = Math.min(outMaxEdge, Math.max(1200, Math.round(longEdge)));
       let outW = Math.round(outH * aspect);
-      outW = clamp(outW, 700, outMaxEdge);
+      outW = clamp(outW, 800, outMaxEdge);
       outH = Math.round(outW / aspect);
       return { outW, outH };
     }
@@ -1327,9 +1402,20 @@
       const scoredOrients = orientAttempts
         .filter(a => !a.skipped && typeof a.score === "number" && a.score >= 0)
         .slice()
-        .sort((a, b) => b.score - a.score);
-      const bestOrient = scoredOrients[0] || null;
-      const secondOrient = scoredOrients[1] || null;
+        .sort((a, b) => {
+          // PAPER_FORM 領域が合う向きを必ず優先（スコアだけの180度誤選を防ぐ）
+          const ar = a.regions && a.regions.ok ? 1 : 0;
+          const br = b.regions && b.regions.ok ? 1 : 0;
+          if (ar !== br) return br - ar;
+          const as = a.structure && a.structure.ok ? 1 : 0;
+          const bs = b.structure && b.structure.ok ? 1 : 0;
+          if (as !== bs) return bs - as;
+          return b.score - a.score;
+        });
+      // 領域一致しない向きは成功候補にしない（誤った180度で regions 失敗して終わるのを防ぐ）
+      const regionOkOrients = scoredOrients.filter(a => a.regions && a.regions.ok);
+      const bestOrient = regionOkOrients[0] || null;
+      const secondOrient = regionOkOrients[1] || null;
       const margin = bestOrient && secondOrient
         ? bestOrient.score - secondOrient.score
         : (bestOrient ? 99 : 0);
@@ -1404,6 +1490,68 @@
       let outW = bestOrient.outW;
       let outH = bestOrient.outH;
       const corners = bestOrient.corners;
+
+      // 遠すぎ成功を防ぐ（OCR用画素が足りない）
+      const areaRatioFull = Number(cand.areaRatio) || 0;
+      if (areaRatioFull > 0 && areaRatioFull < 0.32) {
+        const annotatedFar = await annotateCorners(dataUrl, corners, "#FF9100");
+        const warpedUrlFar = warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: "too_far",
+          hint: hintForReason("too_far"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotatedFar,
+          warpedUrl: warpedUrlFar,
+          corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            areaRatio: areaRatioFull,
+            orientation: orientDebug,
+            structure,
+            regions,
+            fill,
+            outW,
+            outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
+
+      const sharp = measureSharpness(warped);
+      if (!sharp.ok) {
+        const annotatedBlur = await annotateCorners(dataUrl, corners, "#FF9100");
+        const warpedUrlBlur = warped.toDataURL("image/jpeg", 0.92);
+        lastFail = {
+          ok: false,
+          reason: "blurry",
+          hint: hintForReason("blurry"),
+          engine,
+          method: `${cand.method}+orient${bestOrient.rot}`,
+          sourceUrl: dataUrl,
+          annotatedUrl: annotatedBlur,
+          warpedUrl: warpedUrlBlur,
+          corners,
+          meta: {
+            method: cand.method,
+            detectScore: cand.score,
+            areaRatio: areaRatioFull,
+            sharpness: sharp,
+            orientation: orientDebug,
+            structure,
+            regions,
+            fill,
+            outW,
+            outH
+          },
+          elapsedMs: Math.round(nowMs() - t0)
+        };
+        continue;
+      }
 
       // 正立後に PAPER_FORM 領域一致を再確認
       if (!structure || !structure.ok) {
@@ -1500,6 +1648,7 @@
         areaRatio: cand.areaRatio,
         aspect: cand.aspect,
         aspectErr: cand.aspectErr,
+        sharpness: sharp,
         orientation: orientDebug,
         structure,
         fill,
