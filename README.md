@@ -22,8 +22,9 @@
 
 ## 起動
 
-- 本番: https://pv-dn.github.io/nexus-ledger/
-- ガイド（印刷用）: https://pv-dn.github.io/nexus-ledger/guide.html
+- 本番（門番）: https://nexus-apps.nexus-office.workers.dev/ledger/
+- ガイド（印刷用）: https://nexus-apps.nexus-office.workers.dev/ledger/guide.html
+- 旧GitHub Pages: https://pv-dn.github.io/nexus-ledger/（運用では使わない）
 - 開発: `index.html`（localhost では試用モード）
 
 ## Cursor

@@ -31,12 +31,22 @@ service cloud.firestore {
     }
 
     // 台帳→伝票の数量受け渡し（タブレット仮運用でも送れるよう create は認証不要）
+    // 伝票側の取消・取込済みは status 更新 or 削除で消せる
     match /ledgerIssuePending/{docId} {
       allow create: if request.resource.data.status == "pending"
         && request.resource.data.keys().hasAll(["client", "deliveryDate", "lotNo", "items", "at", "status", "source"]);
       allow read: if true;
-      allow update: if resource.data.status == "pending";
-      allow delete: if false;
+      allow update: if resource.data.status == "pending"
+        && request.resource.data.status in ["pending", "consumed", "dismissed"];
+      allow delete: if true;
+    }
+    match /ledgerIssuePending_demo/{docId} {
+      allow create: if request.resource.data.status == "pending"
+        && request.resource.data.keys().hasAll(["client", "deliveryDate", "lotNo", "items", "at", "status", "source"]);
+      allow read: if true;
+      allow update: if resource.data.status == "pending"
+        && request.resource.data.status in ["pending", "consumed", "dismissed"];
+      allow delete: if true;
     }
     // 台帳⇔伝票の客先・品目マスタ共有（仮運用でも読めるよう認証不要）
     match /sharedMasters/{docId} {

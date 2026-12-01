@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 717 882" width="717" height="882">
+<rect x="1" y="1" width="715" height="880" fill="rgba(0,0,0,0.10)" stroke="#00E5FF" stroke-width="4"/>
+<line x1="212.39999999999998" y1="52.8" x2="212.39999999999998" y2="881" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="342.0" y1="52.8" x2="342.0" y2="881" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="465.6" y1="52.8" x2="465.6" y2="881" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="592.8" y1="52.8" x2="592.8" y2="881" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="52.8" x2="716" y2="52.8" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="90.0" x2="716" y2="90.0" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="129.6" x2="716" y2="129.6" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="169.2" x2="716" y2="169.2" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="208.79999999999998" x2="716" y2="208.79999999999998" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="248.39999999999998" x2="716" y2="248.39999999999998" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="288.0" x2="716" y2="288.0" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="327.6" x2="716" y2="327.6" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="367.20000000000005" x2="716" y2="367.20000000000005" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="406.80000000000007" x2="716" y2="406.80000000000007" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="446.4000000000001" x2="716" y2="446.4000000000001" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="486.0000000000001" x2="716" y2="486.0000000000001" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="525.6000000000001" x2="716" y2="525.6000000000001" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="565.2000000000002" x2="716" y2="565.2000000000002" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="604.8000000000002" x2="716" y2="604.8000000000002" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="644.4000000000002" x2="716" y2="644.4000000000002" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="684.0000000000002" x2="716" y2="684.0000000000002" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="723.6000000000003" x2="716" y2="723.6000000000003" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="763.2000000000003" x2="716" y2="763.2000000000003" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="802.8000000000003" x2="716" y2="802.8000000000003" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="842.4000000000003" x2="716" y2="842.4000000000003" stroke="#00E5FF" stroke-width="1.5" opacity="0.85"/>
+<line x1="1" y1="52.8" x2="716" y2="52.8" stroke="#00E5FF" stroke-width="3"/>
+<line x1="212.39999999999998" y1="1" x2="212.39999999999998" y2="52.8" stroke="#00E5FF" stroke-width="3"/>
+<text x="106.19999999999999" y="32.736" text-anchor="middle" fill="#00E5FF" font-size="22" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.95">グループ</text>
+<text x="464.99999999999994" y="32.736" text-anchor="middle" fill="#00E5FF" font-size="22" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.95">客先名</text>
+<text x="106.19999999999999" y="78.096" text-anchor="middle" fill="#00E5FF" font-size="16" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.9">品名</text>
+<text x="277.2" y="78.096" text-anchor="middle" fill="#00E5FF" font-size="16" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.9">点数</text>
+<text x="403.8" y="78.096" text-anchor="middle" fill="#00E5FF" font-size="16" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.9">洗い</text>
+<text x="529.2" y="78.096" text-anchor="middle" fill="#00E5FF" font-size="16" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.9">仕上げ</text>
+<text x="655.1999999999999" y="78.096" text-anchor="middle" fill="#00E5FF" font-size="16" font-family="Yu Gothic UI, Meiryo, sans-serif" font-weight="700" opacity="0.9">包装</text>
+<rect x="212.39999999999998" y="90.0" width="129.60000000000002" height="791.0" fill="rgba(0,229,255,0.12)"/>
+<text x="358.5" y="866" text-anchor="middle" fill="#00E5FF" font-size="14" font-family="Yu Gothic UI, Meiryo, sans-serif" opacity="0.9">この枠に紙を合わせて撮影</text>
+</svg>

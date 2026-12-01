@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
-    :root { --sky:#4FC3F7; --ink:#1a1a2e; --muted:#666; --line:#e8e6e0; --bg:#f4f3ef; --card:#fff; }
+    :root { --sky:#0288D1; --ink:#1a1a2e; --muted:#666; --line:#e8e6e0; --bg:#f4f3ef; --card:#fff; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: "Noto Sans JP", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.7; }
     .top { background: var(--sky); color: #fff; padding: 20px 16px 24px; }
@@ -40,7 +40,7 @@
     .footer a { color: #0277a8; }
     @media print {
       body { background: #fff; }
-      .top { background: #4FC3F7 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 16px; }
+      .top { background: #0288D1 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 16px; }
       .print-btn, .nav { display: none !important; }
       .wrap { max-width: none; padding: 12px 0 0; }
       section { break-inside: avoid; page-break-inside: avoid; border: 1px solid #ccc; margin-bottom: 12px; box-shadow: none; }
@@ -83,7 +83,7 @@
         <li>画面上部の <strong>入力</strong> / <strong>履歴</strong> / <strong>マスタ</strong> で切り替えます。</li>
         <li>タブレットは<strong>横置き</strong>が使いやすいです（右側にテンキー）。</li>
         <li>「アプリをインストール」でホーム画面に置けます（対応ブラウザ）。</li>
-        <li>URL例：<a href="https://pv-dn.github.io/nexus-ledger/" style="color:#0277a8">https://pv-dn.github.io/nexus-ledger/</a></li>
+        <li>URL例：<a href="https://nexus-apps.nexus-office.workers.dev/ledger/" style="color:#0277a8">https://nexus-apps.nexus-office.workers.dev/ledger/</a></li>
       </ul>
     </section>
 
@@ -189,7 +189,7 @@
         <img src="./guide-shots/shot-master-add.png" alt="品目追加画面のスクリーンショット" width="1360" height="820">
         <figcaption>図4. 品目を追加（既存マスタ検索＋手入力）</figcaption>
       </figure>
-      <div class="ok">コードは <strong>N001</strong> のような N 始まりです。空欄なら自動で採番されます。</div>
+      <div class="ok">コードは <strong>P001</strong> のような P 始まりです（伝票アプリと同じ）。空欄なら自動で採番されます。</div>
     </section>
 
     <section id="search">

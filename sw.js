@@ -1,8 +1,9 @@
-const CACHE_NAME = "nexus-ledger-v79";
+const CACHE_NAME = "nexus-ledger-v80";
 const SHELL = [
   "./index.html",
   "./guide.html",
   "./manifest.webmanifest",
+  "./paper-template.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];

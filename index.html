@@ -166,9 +166,11 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .paper-scan-panel.camera-mode .paper-scan-cam-copy{flex:1;min-width:0}
 .paper-scan-btn-back{flex:0 0 auto;min-width:96px;min-height:48px;padding:10px 14px;border:2px solid rgba(255,255,255,.55);border-radius:10px;background:rgba(255,255,255,.16);color:#fff;font-size:16px;font-weight:800;font-family:inherit;cursor:pointer}
 .paper-scan-btn-back:active{transform:scale(.97)}
-.paper-scan-panel.camera-mode .paper-scan-video-wrap{flex:1 1 auto;min-height:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000}
+.paper-scan-panel.camera-mode .paper-scan-video-wrap{position:relative;flex:1 1 auto;min-height:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000;overflow:hidden}
 .paper-scan-panel.camera-mode .paper-scan-video{width:100%;height:100%;max-height:none;object-fit:contain;background:#000}
-.paper-scan-panel.camera-mode .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;line-height:1.4;text-align:center}
+.paper-scan-guide{position:absolute;pointer-events:none;z-index:2;box-sizing:border-box}
+.paper-scan-guide img{width:100%;height:100%;display:block;opacity:.55;object-fit:fill}
+.paper-scan-panel.camera-mode .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;line-height:1.4;text-align:center;z-index:3}
 .paper-scan-panel.camera-mode .paper-scan-actions{flex:0 0 auto;margin:0;padding:12px 12px calc(14px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(0,0,0,.82);border-top:1px solid rgba(255,255,255,.14);z-index:2}
 .paper-scan-btn-file{flex:0 0 auto;min-height:52px;padding:10px 12px;border:1px solid rgba(255,255,255,.35);border-radius:10px;background:rgba(255,255,255,.12);color:#fff;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;max-width:34vw;line-height:1.25}
 .paper-scan-btn-shutter{flex:1 1 auto;min-height:64px;padding:14px 18px;border:none;border-radius:14px;background:#0288D1;color:#fff;font-size:22px;font-weight:900;font-family:inherit;cursor:pointer;box-shadow:0 4px 16px rgba(2,136,209,.45)}
@@ -423,7 +425,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v79";
+const APP_BUILD = "20261201-v80";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -1529,10 +1531,14 @@ function applyDeviceLayout() {
 window.addEventListener("resize", () => {
   applyDeviceLayout();
   if (state.tab === 0) requestAnimationFrame(() => applyItemColLayout());
+  if (state.paperScan && state.paperScan.phase === "camera") layoutPaperScanGuide();
 });
 window.addEventListener("orientationchange", () => {
   applyDeviceLayout();
-  setTimeout(() => { if (state.tab === 0) applyItemColLayout(); }, 250);
+  setTimeout(() => {
+    if (state.tab === 0) applyItemColLayout();
+    if (state.paperScan && state.paperScan.phase === "camera") layoutPaperScanGuide();
+  }, 250);
 });
 applyDeviceLayout();
 
@@ -1585,6 +1591,72 @@ const PHOTO_MAX_EDGE = 960;
 const PHOTO_JPEG_Q = 0.55;
 /** data URL の目安上限（Firestore 1ドキュメント約1MB制限対策。1枚1ドキュメントでも余裕を持つ） */
 const PHOTO_DATAURL_MAX = 220000;
+
+/** ブランク台帳票（台帳票buranku.xlsx）基準の枠。カメラガイド＆OCR切り出しで共用 */
+const PAPER_FORM = {
+  aspect: 0.8129, // width / height
+  margin: 0.04,   // 映像内の余白
+  templateUrl: "./paper-template.svg",
+  group: { x: 0.00, y: 0.00, w: 0.296, h: 0.060 },
+  customer: { x: 0.296, y: 0.00, w: 0.705, h: 0.060 },
+  bodyTop: 0.102,
+  itemRows: 20,
+  itemRowH: 0.0449,
+  tensuX: 0.296,
+  tensuW: 0.181
+};
+function getPaperGuideRect(frameW, frameH) {
+  const aspect = PAPER_FORM.aspect;
+  const m = PAPER_FORM.margin;
+  const availW = frameW * (1 - m * 2);
+  const availH = frameH * (1 - m * 2);
+  let gw;
+  let gh;
+  if (availW / Math.max(availH, 1) > aspect) {
+    gh = availH;
+    gw = gh * aspect;
+  } else {
+    gw = availW;
+    gh = gw / aspect;
+  }
+  return {
+    x: (frameW - gw) / 2,
+    y: (frameH - gh) / 2,
+    w: gw,
+    h: gh
+  };
+}
+function layoutPaperScanGuide() {
+  const video = document.getElementById("paper-scan-video");
+  const guide = document.getElementById("paper-scan-guide");
+  if (!video || !guide || !video.videoWidth) return;
+  const rect = video.getBoundingClientRect();
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(rect.width / vw, rect.height / vh);
+  const dispW = vw * scale;
+  const dispH = vh * scale;
+  const offX = (rect.width - dispW) / 2;
+  const offY = (rect.height - dispH) / 2;
+  const gr = getPaperGuideRect(vw, vh);
+  guide.style.left = `${offX + gr.x * scale}px`;
+  guide.style.top = `${offY + gr.y * scale}px`;
+  guide.style.width = `${gr.w * scale}px`;
+  guide.style.height = `${gr.h * scale}px`;
+}
+async function cropDataUrlToPaperGuide(dataUrl) {
+  const img = await loadImageFromUrl(dataUrl);
+  const gr = getPaperGuideRect(img.width, img.height);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(gr.w));
+  c.height = Math.max(1, Math.round(gr.h));
+  c.getContext("2d").drawImage(
+    img,
+    Math.round(gr.x), Math.round(gr.y), Math.round(gr.w), Math.round(gr.h),
+    0, 0, c.width, c.height
+  );
+  return c.toDataURL("image/jpeg", 0.92);
+}
 
 /** 手書き台帳（点数列）OCR用。客先の品目順＝紙の行順が前提 */
 let _tesseractLoading = null;
@@ -1887,7 +1959,8 @@ function findPaperContentBounds(img) {
  * 2行目＝品名|点数|洗い|仕上げ|包装
  * 余白・向きずれに強いよう、紙の外枠基準＋回転候補で読む
  */
-async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
+async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress, opts = {}) {
+  const aligned = !!(opts && opts.aligned);
   let Tesseract;
   try {
     Tesseract = await ensureTesseract();
@@ -1935,14 +2008,45 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
     };
   };
 
+  const scoreHeader = (customerText, groupText, confidence, url, rot) => {
+    const match = matchCustomersFromOcrText(customerText, groupText);
+    const top = match.candidates[0] ? match.candidates[0].score : 0;
+    const jp = countJapaneseChars(customerText);
+    return {
+      groupText,
+      customerText,
+      score: top + Math.min(18, jp * 2) + (confidence > 60 ? 4 : 0),
+      jp,
+      rotatedUrl: url,
+      rotation: rot
+    };
+  };
+
   try {
     try { await worker.setParameters({ tessedit_pageseg_mode: "7" }); } catch {}
 
+    // テンプレ合わせ済み画像: ブランク票の座標だけで読む（速い・正確）
+    if (aligned) {
+      if (onProgress) onProgress(0.1);
+      const url = await shrinkDataUrlForOcr(dataUrl, 1600);
+      const img = await loadImageFromUrl(url);
+      const bounds = { x: 0, y: 0, w: img.width, h: img.height };
+      const g = PAPER_FORM.group;
+      const c = PAPER_FORM.customer;
+      const groupRes = await recognizeCrop(img, bounds, g.x, g.y, g.w, g.h, 3);
+      if (onProgress) onProgress(0.45);
+      const custRes = await recognizeCrop(img, bounds, c.x, c.y, c.w, c.h, 3);
+      if (onProgress) onProgress(1);
+      const groupText = cleanPaperGroupOcrText(groupRes.text);
+      const customerText = cleanPaperCustomerOcrText(custRes.text);
+      return scoreHeader(customerText, groupText, custRes.confidence, url, 0);
+    }
+
     const rotations = [0, 90, 270, 180];
     const customerFracs = [
+      [PAPER_FORM.customer.x, PAPER_FORM.customer.y, PAPER_FORM.customer.w, PAPER_FORM.customer.h],
       [0.22, 0.01, 0.76, 0.09],
-      [0.20, 0.005, 0.78, 0.12],
-      [0.25, 0.015, 0.72, 0.08]
+      [0.20, 0.005, 0.78, 0.12]
     ];
     let best = {
       groupText: "",
@@ -1959,24 +2063,21 @@ async function ocrPaperHeaderFromDataUrl(dataUrl, onProgress) {
       const url = await shrinkDataUrlForOcr(rot ? await rotateDataUrl(dataUrl, rot) : dataUrl, 1600);
       const img = await loadImageFromUrl(url);
       const bounds = findPaperContentBounds(img);
-
-      const groupRes = await recognizeCrop(img, bounds, 0.02, 0.01, 0.20, 0.10, 3);
+      const g = PAPER_FORM.group;
+      const groupRes = await recognizeCrop(img, bounds, g.x, g.y, g.w, g.h, 3);
       const groupText = cleanPaperGroupOcrText(groupRes.text);
 
       for (const [xf, yf, wf, hf] of customerFracs) {
         const custRes = await recognizeCrop(img, bounds, xf, yf, wf, hf, 3);
         const customerText = cleanPaperCustomerOcrText(custRes.text);
         if (!customerText) continue;
-        const match = matchCustomersFromOcrText(customerText, groupText);
-        const top = match.candidates[0] ? match.candidates[0].score : 0;
-        const jp = countJapaneseChars(customerText);
-        const score = top + Math.min(18, jp * 2) + (custRes.confidence > 60 ? 4 : 0);
+        const cand = scoreHeader(customerText, groupText, custRes.confidence, url, rot);
         if (
-          score > best.score ||
-          (score === best.score && jp > best.jp) ||
-          (score === best.score && jp === best.jp && customerText.length > best.customerText.length)
+          cand.score > best.score ||
+          (cand.score === best.score && cand.jp > best.jp) ||
+          (cand.score === best.score && cand.jp === best.jp && customerText.length > best.customerText.length)
         ) {
-          best = { groupText, customerText, score, jp, rotatedUrl: url, rotation: rot };
+          best = cand;
         }
       }
     }
@@ -2009,14 +2110,12 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   const fctx = full.getContext("2d");
   fctx.drawImage(img, 0, 0, w, h);
 
-  const n = itemNames.length;
-  // ヘッダ2行の下〜「梱包さんへ」より上の帯に品目が並ぶ想定（下の空欄は使わない）
-  const bodyTop = Math.round(h * 0.08);
-  const bodyH = Math.max(1, Math.round(h * 0.50));
-  const rowH = bodyH / Math.max(n, 1);
-  // 5列書式の「点数」列（品名の右隣）
-  const tensuX = Math.round(w * 0.36);
-  const tensuW = Math.max(28, Math.round(w * 0.14));
+  const n = Math.min(itemNames.length, PAPER_FORM.itemRows);
+  // ブランク票テンプレ基準（品目行は固定高さ）
+  const bodyTop = Math.round(h * PAPER_FORM.bodyTop);
+  const rowH = Math.max(8, h * PAPER_FORM.itemRowH);
+  const tensuX = Math.round(w * PAPER_FORM.tensuX);
+  const tensuW = Math.max(28, Math.round(w * PAPER_FORM.tensuW));
 
   let worker;
   try {
@@ -2062,6 +2161,9 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
       const { data } = await worker.recognize(cell);
       const parsed = parseOcrDigits(data && data.text);
       rows.push({ name: itemNames[i], qty: parsed.qty, raw: parsed.raw });
+    }
+    for (let i = n; i < itemNames.length; i++) {
+      rows.push({ name: itemNames[i], qty: "", raw: "" });
     }
   } finally {
     try { await worker.terminate(); } catch {}
@@ -2128,7 +2230,14 @@ async function startPaperScanCamera() {
   const video = document.getElementById("paper-scan-video");
   if (video) {
     video.srcObject = _paperScanStream;
+    const onReady = () => {
+      layoutPaperScanGuide();
+    };
+    video.onloadedmetadata = onReady;
     await video.play().catch(() => {});
+    onReady();
+    setTimeout(onReady, 200);
+    setTimeout(onReady, 600);
   }
 }
 function capturePaperScanFromVideo() {
@@ -2137,13 +2246,19 @@ function capturePaperScanFromVideo() {
     toast("カメラ準備中です。少し待ってから撮ってください", "error");
     return;
   }
+  // 画面の透過テンプレートと同じ枠だけ切り出す
+  const gr = getPaperGuideRect(video.videoWidth, video.videoHeight);
   const canvas = document.createElement("canvas");
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  canvas.getContext("2d").drawImage(video, 0, 0);
+  canvas.width = Math.max(1, Math.round(gr.w));
+  canvas.height = Math.max(1, Math.round(gr.h));
+  canvas.getContext("2d").drawImage(
+    video,
+    Math.round(gr.x), Math.round(gr.y), Math.round(gr.w), Math.round(gr.h),
+    0, 0, canvas.width, canvas.height
+  );
   const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
   stopPaperScanCamera();
-  startPaperScanFromDataUrl(dataUrl);
+  startPaperScanFromDataUrl(dataUrl, { aligned: true });
 }
 function pickPaperScanFile() {
   const input = document.getElementById("paper-scan-input");
@@ -2160,7 +2275,9 @@ async function startPaperScanFromFile(file) {
     r.readAsDataURL(file);
   });
   stopPaperScanCamera();
-  await startPaperScanFromDataUrl(dataUrl);
+  let alignedUrl = dataUrl;
+  try { alignedUrl = await cropDataUrlToPaperGuide(dataUrl); } catch {}
+  await startPaperScanFromDataUrl(alignedUrl, { aligned: true });
 }
 function bindPaperScanCustomer(name) {
   applyBuffer();
@@ -2182,6 +2299,7 @@ function setPaperScanProgress(label, progress) {
 }
 async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
   const skipCustomerOcr = !!opts.skipCustomerOcr;
+  const aligned = !!opts.aligned;
   stopPaperScanCamera();
   state.paperScan = {
     phase: "ocr",
@@ -2203,7 +2321,7 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     if (!skipCustomerOcr) {
       const header = await ocrPaperHeaderFromDataUrl(dataUrl, p => {
         setPaperScanProgress(`客先名を読み取り中… ${Math.round(p * 100)}%`, p * 0.22);
-      });
+      }, { aligned });
       detected = header.customerText || "";
       detectedGroup = header.groupText || "";
       workUrl = header.rotatedUrl || dataUrl;
@@ -2317,7 +2435,7 @@ async function continuePaperScanWithCustomer(name) {
     render();
     return;
   }
-  await startPaperScanFromDataUrl(dataUrl, { skipCustomerOcr: true });
+  await startPaperScanFromDataUrl(dataUrl, { skipCustomerOcr: true, aligned: true });
 }
 function closePaperScan() {
   stopPaperScanCamera();
@@ -2347,8 +2465,8 @@ function renderPaperScanModal() {
   if (!ps) return "";
   if (ps.phase === "camera") {
     const custHint = state.customer
-      ? `客先「${esc(state.customer)}」の紙を、1件ぶんだけ真上から枠に入れて撮影してください。上段右の客先名がマスタと同じなら自動で紐づきます（左はグループ）。`
-      : "紙の上段右＝客先名、上段左＝グループです。客先名を読んでマスタへ自動紐づけします（表記が同じであることが大切）。1件ぶんだけ真上から枠に入れて撮影してください。";
+      ? `客先「${esc(state.customer)}」の紙を、水色の枠に合わせて撮影してください。上段右＝客先名、左＝グループです。`
+      : "水色の枠に紙を重ねて合わせてください。上段右＝客先名、左＝グループ。枠に入ると読み取り精度が上がります。";
     return `
     <div class="paper-scan-overlay camera-open" id="paper-scan-overlay">
       <div class="paper-scan-panel camera-mode" role="dialog" aria-label="紙台帳を撮影">
@@ -2361,7 +2479,10 @@ function renderPaperScanModal() {
         </div>
         <div class="paper-scan-video-wrap">
           <video id="paper-scan-video" class="paper-scan-video" playsinline muted autoplay></video>
-          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "縦でも横でもOK。紙全体が入るように合わせて下の「シャッター」"}</div>
+          <div class="paper-scan-guide" id="paper-scan-guide" aria-hidden="true">
+            <img src="${PAPER_FORM.templateUrl}?v=80" alt="">
+          </div>
+          <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "水色のテンプレートに紙を合わせて「シャッター」"}</div>
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
@@ -4805,6 +4926,8 @@ function render() {
         video.srcObject = _paperScanStream;
         video.play().catch(() => {});
       }
+      layoutPaperScanGuide();
+      setTimeout(layoutPaperScanGuide, 120);
     }
   }
 
