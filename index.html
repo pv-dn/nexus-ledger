@@ -401,7 +401,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v72";
+const APP_BUILD = "20261201-v73";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -484,7 +484,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=72", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=73", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -1607,6 +1607,113 @@ async function shrinkDataUrlForOcr(dataUrl, maxEdge = 1280) {
   c.getContext("2d").drawImage(img, 0, 0, w, h);
   return c.toDataURL("image/jpeg", 0.82);
 }
+/** 紙の客先名とマスタ照合用（スペース・記号・株式会社などを揃える） */
+function normalizeCustomerMatchKey(s) {
+  return toHiragana(s)
+    .replace(/[（）()【】\[\]「」『』〈〉<>]/g, "")
+    .replace(/株式会社|有限会社|合同会社|\(株\)|（株）|㈱/g, "")
+    .replace(/[\s　\u3000]+/g, "")
+    .replace(/[・･.．。,，、\-_/／\\|]/g, "")
+    .toLowerCase();
+}
+function scoreCustomerNameMatch(ocrText, customerName) {
+  const a = normalizeCustomerMatchKey(ocrText);
+  const b = normalizeCustomerMatchKey(customerName);
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (a.includes(b) || b.includes(a)) return 92;
+  const grams = str => {
+    const g = new Set();
+    if (str.length <= 1) {
+      if (str) g.add(str);
+      return g;
+    }
+    for (let i = 0; i < str.length - 1; i++) g.add(str.slice(i, i + 2));
+    return g;
+  };
+  const ga = grams(a);
+  const gb = grams(b);
+  let hit = 0;
+  for (const x of ga) if (gb.has(x)) hit += 1;
+  const denom = ga.size + gb.size - hit || 1;
+  return Math.round((hit / denom) * 80);
+}
+/** 紙から読んだ客先名 → マスタ客先の候補 */
+function matchCustomersFromOcrText(ocrText) {
+  const raw = String(ocrText || "").replace(/\s+/g, " ").trim();
+  const list = (state.customers || []).map(c => c && c.name).filter(Boolean);
+  const scored = list
+    .map(name => ({ name, score: scoreCustomerNameMatch(raw, name) }))
+    .filter(x => x.score >= 55)
+    .sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name), "ja"));
+  const best = scored[0] || null;
+  const second = scored[1];
+  let chosen = null;
+  if (best && best.score >= 78) {
+    if (!second || best.score - second.score >= 8 || best.score >= 92) chosen = best.name;
+  }
+  return { raw, chosen, candidates: scored.slice(0, 12) };
+}
+/** 紙レイアウト1行目（客先名）を読む。左のロット表記は少し避ける */
+async function ocrPaperCustomerNameFromDataUrl(dataUrl, onProgress) {
+  let Tesseract;
+  try {
+    Tesseract = await ensureTesseract();
+  } catch (e) {
+    throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
+  }
+  const slimUrl = await shrinkDataUrlForOcr(dataUrl);
+  const img = await loadImageFromUrl(slimUrl);
+  const w = img.width;
+  const h = img.height;
+  const cropX = Math.round(w * 0.12);
+  const cropY = 0;
+  const cropW = Math.max(40, Math.round(w * 0.86));
+  const cropH = Math.max(28, Math.round(h * 0.12));
+  const zoom = 2;
+  const cell = document.createElement("canvas");
+  cell.width = cropW * zoom;
+  cell.height = cropH * zoom;
+  const cctx = cell.getContext("2d");
+  cctx.fillStyle = "#fff";
+  cctx.fillRect(0, 0, cell.width, cell.height);
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, cell.width, cell.height);
+  const idata = cctx.getImageData(0, 0, cell.width, cell.height);
+  const d = idata.data;
+  for (let p = 0; p < d.length; p += 4) {
+    const g = d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11;
+    const v = g < 170 ? 0 : 255;
+    d[p] = d[p + 1] = d[p + 2] = v;
+  }
+  cctx.putImageData(idata, 0, 0);
+
+  let worker;
+  try {
+    worker = await Tesseract.createWorker("jpn+eng", 1, {
+      logger: m => {
+        if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+      }
+    });
+  } catch (e) {
+    // 日本語データが取れない端末は英数字名だけでも進める
+    try {
+      worker = await Tesseract.createWorker("eng", 1, {
+        logger: m => {
+          if (m && m.status === "recognizing text" && onProgress) onProgress(m.progress || 0);
+        }
+      });
+    } catch (e2) {
+      throw new Error("客先名の読み取り準備に失敗しました。ネット接続を確認して再試行してください");
+    }
+  }
+  try {
+    const { data } = await worker.recognize(cell);
+    return String(data && data.text || "").replace(/\s+/g, " ").trim();
+  } finally {
+    try { await worker.terminate(); } catch {}
+  }
+}
 /** 紙レイアウト想定: タイトル+見出しのあと品目行。点数は品名の右隣列 */
 async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   let Tesseract;
@@ -1779,46 +1886,121 @@ async function startPaperScanFromFile(file) {
   stopPaperScanCamera();
   await startPaperScanFromDataUrl(dataUrl);
 }
-async function startPaperScanFromDataUrl(dataUrl) {
-  // 客先がまだなら、先に客先を選ばせてからOCRへ
-  if (!state.customer || !state.items.length) {
-    stopPaperScanCamera();
-    state.paperScan = {
-      phase: "pickCustomer",
-      busy: false,
-      progress: 0,
-      imageUrl: dataUrl,
-      camError: "",
-      rows: [],
-      pickQuery: ""
-    };
-    render();
-    toast(state.customer && !state.items.length
-      ? "この客先に品目がありません。別の客先を選んでください"
-      : "客先を選ぶと点数を読み取ります");
-    return;
-  }
-  const names = state.items.map(it => it.name);
+function bindPaperScanCustomer(name) {
+  applyBuffer();
+  state.focus = null;
+  state.buffer = "";
+  state.itemAddOpen = false;
+  ensureLotPersists();
+  state.custGroup = groupOfCustomer(name);
+  loadCustomerItems(name);
+  applyCycleDeliveryDate(name);
+  adoptPendingPhotoMemos(name);
+}
+function setPaperScanProgress(label, progress) {
+  if (!state.paperScan) return;
+  state.paperScan.ocrStatus = label;
+  state.paperScan.progress = progress;
+  const el = document.getElementById("paper-scan-progress");
+  if (el) el.textContent = label;
+}
+async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
+  const skipCustomerOcr = !!opts.skipCustomerOcr;
+  stopPaperScanCamera();
   state.paperScan = {
     phase: "ocr",
     busy: true,
     progress: 0,
     imageUrl: dataUrl,
     camError: "",
-    rows: names.map(name => ({ name, qty: "", raw: "" }))
+    rows: [],
+    detectedCustomer: "",
+    ocrStatus: skipCustomerOcr ? "点数を読み取り中…" : "客先名を読み取り中…"
   };
   render();
   try {
-    const rows = await ocrPaperTensuFromDataUrl(dataUrl, names, p => {
-      if (state.paperScan) {
-        state.paperScan.progress = p;
-        const el = document.getElementById("paper-scan-progress");
-        if (el) el.textContent = `読み取り中… ${Math.round(p * 100)}%`;
+    let detected = "";
+    let match = { raw: "", chosen: null, candidates: [] };
+    if (!skipCustomerOcr) {
+      detected = await ocrPaperCustomerNameFromDataUrl(dataUrl, p => {
+        setPaperScanProgress(`客先名を読み取り中… ${Math.round(p * 100)}%`, p * 0.22);
+      });
+      match = matchCustomersFromOcrText(detected);
+      if (state.paperScan) state.paperScan.detectedCustomer = detected;
+    }
+
+    let target = null;
+    let autoBound = false;
+    if (match.chosen) {
+      target = match.chosen;
+      autoBound = true;
+    } else if (state.customer && state.items.length) {
+      // 読めなかった／曖昧なときは、すでに選んでいる客先で続行
+      target = state.customer;
+      const alt = match.candidates && match.candidates[0];
+      if (alt && alt.name !== state.customer && alt.score >= 78) {
+        target = alt.name;
+        autoBound = true;
       }
-    });
-    state.paperScan = { phase: "review", busy: false, progress: 1, imageUrl: dataUrl, camError: "", rows };
+    }
+
+    if (target) {
+      if (state.customer !== target) bindPaperScanCustomer(target);
+      else if (!state.items.length) loadCustomerItems(target);
+    }
+
+    if (!state.customer || !state.items.length) {
+      state.paperScan = {
+        phase: "pickCustomer",
+        busy: false,
+        progress: 0,
+        imageUrl: dataUrl,
+        camError: "",
+        rows: [],
+        pickQuery: (match.candidates[0] && match.candidates[0].name) || "",
+        detectedCustomer: detected,
+        candidates: match.candidates || []
+      };
+      render();
+      toast(
+        detected
+          ? `紙の客先「${detected}」とマスタが一致しません。紙の表記と客先名を揃えるか、一覧から選んでください`
+          : (state.customer && !state.items.length
+            ? "この客先に品目がありません。別の客先を選んでください"
+            : "紙の客先名が読めませんでした。客先を選んでください"),
+        "error"
+      );
+      return;
+    }
+
+    const names = state.items.map(it => it.name);
+    state.paperScan = {
+      phase: "ocr",
+      busy: true,
+      progress: 0.22,
+      imageUrl: dataUrl,
+      camError: "",
+      rows: names.map(name => ({ name, qty: "", raw: "" })),
+      detectedCustomer: detected,
+      ocrStatus: "点数を読み取り中…"
+    };
     render();
-    toast("読み取り結果を確認してください");
+    const rows = await ocrPaperTensuFromDataUrl(dataUrl, names, p => {
+      setPaperScanProgress(`点数を読み取り中… ${Math.round(p * 100)}%`, 0.22 + p * 0.78);
+    });
+    state.paperScan = {
+      phase: "review",
+      busy: false,
+      progress: 1,
+      imageUrl: dataUrl,
+      camError: "",
+      rows,
+      detectedCustomer: detected
+    };
+    render();
+    if (autoBound) toast(`紙の客先名から「${state.customer}」に紐づけました。点数を確認してください`);
+    else toast("読み取り結果を確認してください");
+    pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
   } catch (e) {
     console.error(e);
     state.paperScan = null;
@@ -1836,22 +2018,13 @@ async function continuePaperScanWithCustomer(name) {
   }
   name = String(name || "").trim();
   if (!name) return;
-  // 客先切替（紙スキャン状態は残す）
-  applyBuffer();
-  state.focus = null;
-  state.buffer = "";
-  state.itemAddOpen = false;
-  ensureLotPersists();
-  state.custGroup = groupOfCustomer(name);
-  loadCustomerItems(name);
-  applyCycleDeliveryDate(name);
+  bindPaperScanCustomer(name);
   if (!state.items.length) {
     toast("この客先に品目がありません", "error");
     render();
     return;
   }
-  await startPaperScanFromDataUrl(dataUrl);
-  pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
+  await startPaperScanFromDataUrl(dataUrl, { skipCustomerOcr: true });
 }
 function closePaperScan() {
   stopPaperScanCamera();
@@ -1881,8 +2054,8 @@ function renderPaperScanModal() {
   if (!ps) return "";
   if (ps.phase === "camera") {
     const custHint = state.customer
-      ? `客先「${esc(state.customer)}」の紙を、1件ぶんだけ真上から枠に入れて撮影してください。`
-      : "客先はあとで選べます。紙を1件ぶんだけ真上から枠に入れて撮影してください。";
+      ? `客先「${esc(state.customer)}」の紙を、1件ぶんだけ真上から枠に入れて撮影してください。紙の客先名がマスタと同じなら自動で紐づきます。`
+      : "紙のいちばん上の客先名を読み取って、マスタの客先に自動で紐づけます（表記が同じであることが大切です）。1件ぶんだけ真上から枠に入れて撮影してください。";
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳を撮影">
@@ -1902,19 +2075,33 @@ function renderPaperScanModal() {
   }
   if (ps.phase === "pickCustomer") {
     const q = normalizeItemName(ps.pickQuery || "");
+    const candMap = Object.fromEntries((ps.candidates || []).map(c => [c.name, c.score]));
     const names = (state.customers || [])
       .map(c => c && c.name)
       .filter(Boolean)
-      .filter(n => !q || normalizeItemName(n).includes(q))
-      .sort((a, b) => String(a).localeCompare(String(b), "ja"));
+      .filter(n => !q || normalizeItemName(n).includes(q) || normalizeCustomerMatchKey(n).includes(normalizeCustomerMatchKey(ps.pickQuery || "")))
+      .sort((a, b) => {
+        const sa = candMap[a] || 0;
+        const sb = candMap[b] || 0;
+        if (sa !== sb) return sb - sa;
+        return String(a).localeCompare(String(b), "ja");
+      });
     const list = names.length
-      ? names.map(n => `<button type="button" class="item-add-hit" data-paper-pick-cust="${esc(n)}"><div class="item-add-hit-title">${esc(n)}</div><span style="font-size:12px;font-weight:700;color:#0288D1">選ぶ</span></button>`).join("")
+      ? names.map(n => {
+          const score = candMap[n];
+          const hint = score ? `<div class="item-add-hit-meta">紙の表記との近似 ${score}</div>` : "";
+          return `<button type="button" class="item-add-hit" data-paper-pick-cust="${esc(n)}"><div><div class="item-add-hit-title">${esc(n)}</div>${hint}</div><span style="font-size:12px;font-weight:700;color:#0288D1">選ぶ</span></button>`;
+        }).join("")
       : `<div class="empty" style="padding:20px">${q ? "該当なし" : "客先がありません"}</div>`;
+    const detected = ps.detectedCustomer
+      ? `<div style="padding:8px 10px;margin:0 0 10px;background:#fff8e1;border:1px solid #f0c36d;border-radius:8px;font-size:13px;color:#854f0b;line-height:1.45">紙から読んだ客先名：<strong>${esc(ps.detectedCustomer)}</strong><br><span style="font-size:12px">マスタの客先名と揃えると、次回から自動で紐づきます。</span></div>`
+      : `<div style="padding:8px 10px;margin:0 0 10px;background:#f5f7fa;border:1px solid #e0e6ef;border-radius:8px;font-size:12px;color:#5a7a90;line-height:1.45">紙の客先名を読めませんでした。一覧から選んでください。</div>`;
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="客先を選んで読み取り">
         <h3 style="font-size:17px;margin:0 0 6px">客先を選んで読み取り</h3>
-        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">撮った紙の点数を、どの客先の品目に当てるか選んでください。</p>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">自動で特定できなかったので、手動で客先を選んでください。</p>
+        ${detected}
         ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:120px;margin-bottom:10px">` : ""}
         <input type="search" id="paper-scan-pick-q" value="${esc(ps.pickQuery || "")}" placeholder="客先名で絞り込み" style="width:100%;padding:10px 12px;border:1px solid #c5d6e4;border-radius:8px;font-size:14px;margin-bottom:10px;box-sizing:border-box">
         <div class="paper-scan-rows" style="max-height:min(42vh,360px);overflow:auto">${list}</div>
@@ -1929,17 +2116,23 @@ function renderPaperScanModal() {
       <div style="font-size:13px;font-weight:700">${esc(r.name)}</div>
       <input type="number" inputmode="numeric" data-paper-qty="${i}" value="${esc(r.qty)}" placeholder="空" ${ps.busy ? "disabled" : ""}>
     </div>`).join("");
+  const progressLabel = ps.busy
+    ? (ps.ocrStatus || `読み取り中… ${Math.round((ps.progress || 0) * 100)}%`)
+    : "確認して「数量に反映」";
+  const detectedLine = ps.detectedCustomer
+    ? `紙の客先名「${esc(ps.detectedCustomer)}」→ 紐づけ「${esc(state.customer)}」。`
+    : `客先「${esc(state.customer)}」の品目順で点数列を読みます。`;
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳の点数読み取り">
         <h3 style="font-size:17px;margin:0 0 6px">紙の点数を読み取り</h3>
         <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">
-          客先「${esc(state.customer)}」の品目順で点数列を読みます。結果は必ず確認してから反映。
+          ${detectedLine}結果は必ず確認してから反映。
         </p>
         <div class="paper-scan-grid">
           <div>
             ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙">` : `<div class="empty" style="padding:40px">画像準備中…</div>`}
-            <div id="paper-scan-progress" style="font-size:12px;color:#0288D1;font-weight:700;margin-top:8px">${ps.busy ? `読み取り中… ${Math.round((ps.progress || 0) * 100)}%` : "確認して「数量に反映」"}</div>
+            <div id="paper-scan-progress" style="font-size:12px;color:#0288D1;font-weight:700;margin-top:8px">${progressLabel}</div>
           </div>
           <div class="paper-scan-rows">${rows}</div>
         </div>
