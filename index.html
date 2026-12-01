@@ -397,12 +397,12 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v70";
+const APP_BUILD = "20261201-v71";
 function registerServiceWorkerLater() {
   if (!("serviceWorker" in navigator)) return;
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=70", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=71", { updateViaCache: "none" });
       try { await reg.update(); } catch {}
       if (reg.waiting) {
         try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch {}
@@ -1608,16 +1608,13 @@ function stopPaperScanCamera() {
   _paperScanStream = null;
 }
 function openPaperScanPicker() {
-  if (!state.customer) {
-    toast("先に客先を選んでください", "error");
-    return;
-  }
-  if (!state.items.length) {
+  // 客先未選択でもカメラは起動できる（撮影後に客先を選んで読み取り）
+  if (state.customer && !state.items.length) {
     toast("この客先に品目がありません", "error");
     return;
   }
   stopPaperScanCamera();
-  const names = state.items.map(it => it.name);
+  const names = state.customer ? state.items.map(it => it.name) : [];
   state.paperScan = {
     phase: "camera",
     busy: false,
@@ -1698,6 +1695,24 @@ async function startPaperScanFromFile(file) {
   await startPaperScanFromDataUrl(dataUrl);
 }
 async function startPaperScanFromDataUrl(dataUrl) {
+  // 客先がまだなら、先に客先を選ばせてからOCRへ
+  if (!state.customer || !state.items.length) {
+    stopPaperScanCamera();
+    state.paperScan = {
+      phase: "pickCustomer",
+      busy: false,
+      progress: 0,
+      imageUrl: dataUrl,
+      camError: "",
+      rows: [],
+      pickQuery: ""
+    };
+    render();
+    toast(state.customer && !state.items.length
+      ? "この客先に品目がありません。別の客先を選んでください"
+      : "客先を選ぶと点数を読み取ります");
+    return;
+  }
   const names = state.items.map(it => it.name);
   state.paperScan = {
     phase: "ocr",
@@ -1726,6 +1741,33 @@ async function startPaperScanFromDataUrl(dataUrl) {
     toast(e.message || "紙の読み取りに失敗しました", "error");
   }
 }
+/** 撮影済み画像に対して客先を選び、OCRを続行 */
+async function continuePaperScanWithCustomer(name) {
+  const dataUrl = state.paperScan && state.paperScan.imageUrl;
+  if (!dataUrl) {
+    toast("画像がありません。もう一度撮ってください", "error");
+    closePaperScan();
+    return;
+  }
+  name = String(name || "").trim();
+  if (!name) return;
+  // 客先切替（紙スキャン状態は残す）
+  applyBuffer();
+  state.focus = null;
+  state.buffer = "";
+  state.itemAddOpen = false;
+  ensureLotPersists();
+  state.custGroup = groupOfCustomer(name);
+  loadCustomerItems(name);
+  applyCycleDeliveryDate(name);
+  if (!state.items.length) {
+    toast("この客先に品目がありません", "error");
+    render();
+    return;
+  }
+  await startPaperScanFromDataUrl(dataUrl);
+  pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
+}
 function closePaperScan() {
   stopPaperScanCamera();
   state.paperScan = null;
@@ -1753,13 +1795,14 @@ function renderPaperScanModal() {
   const ps = state.paperScan;
   if (!ps) return "";
   if (ps.phase === "camera") {
+    const custHint = state.customer
+      ? `客先「${esc(state.customer)}」の紙を、1件ぶんだけ真上から枠に入れて撮影してください。`
+      : "客先はあとで選べます。紙を1件ぶんだけ真上から枠に入れて撮影してください。";
     return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳を撮影">
         <h3 style="font-size:17px;margin:0 0 6px">紙の点数を撮影</h3>
-        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">
-          客先「${esc(state.customer)}」の紙を、1件ぶんだけ真上から枠に入れて撮影してください。
-        </p>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">${custHint}</p>
         <div class="paper-scan-video-wrap">
           <video id="paper-scan-video" class="paper-scan-video" playsinline muted autoplay></video>
           <div class="paper-scan-cam-hint">${ps.camError ? esc(ps.camError) : "点数列が入るように合わせて「シャッター」"}</div>
@@ -1768,6 +1811,30 @@ function renderPaperScanModal() {
           <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
           <button type="button" class="btn btn-ghost" id="paper-scan-pick-file">画像ファイルから選ぶ</button>
           <button type="button" class="btn btn-primary" id="paper-scan-shutter" ${ps.camError ? "disabled" : ""}>シャッター</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (ps.phase === "pickCustomer") {
+    const q = normalizeItemName(ps.pickQuery || "");
+    const names = (state.customers || [])
+      .map(c => c && c.name)
+      .filter(Boolean)
+      .filter(n => !q || normalizeItemName(n).includes(q))
+      .sort((a, b) => String(a).localeCompare(String(b), "ja"));
+    const list = names.length
+      ? names.map(n => `<button type="button" class="item-add-hit" data-paper-pick-cust="${esc(n)}"><div class="item-add-hit-title">${esc(n)}</div><span style="font-size:12px;font-weight:700;color:#0288D1">選ぶ</span></button>`).join("")
+      : `<div class="empty" style="padding:20px">${q ? "該当なし" : "客先がありません"}</div>`;
+    return `
+    <div class="paper-scan-overlay" id="paper-scan-overlay">
+      <div class="paper-scan-panel" role="dialog" aria-label="客先を選んで読み取り">
+        <h3 style="font-size:17px;margin:0 0 6px">客先を選んで読み取り</h3>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">撮った紙の点数を、どの客先の品目に当てるか選んでください。</p>
+        ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影した紙" style="max-height:120px;margin-bottom:10px">` : ""}
+        <input type="search" id="paper-scan-pick-q" value="${esc(ps.pickQuery || "")}" placeholder="客先名で絞り込み" style="width:100%;padding:10px 12px;border:1px solid #c5d6e4;border-radius:8px;font-size:14px;margin-bottom:10px;box-sizing:border-box">
+        <div class="paper-scan-rows" style="max-height:min(42vh,360px);overflow:auto">${list}</div>
+        <div class="paper-scan-actions">
+          <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
         </div>
       </div>
     </div>`;
@@ -1799,17 +1866,39 @@ function renderPaperScanModal() {
     </div>`;
 }
 
-/** いま選んでいる客先の写真メモだけ返す */
+/** 客先未選択時の写真メモ置き場（あとで客先に紐づける） */
+const PHOTO_PENDING_KEY = "__pending__";
+
+/** いま選んでいる客先の写真メモ（未選択なら取り込み待ち） */
 function currentPhotoMemos() {
-  const name = (state.customer || "").trim();
-  if (!name) return [];
+  const name = (state.customer || "").trim() || PHOTO_PENDING_KEY;
   const list = state.photoMemosByCustomer?.[name];
   return Array.isArray(list) ? list : [];
 }
+/** 客先未選択で撮った写真を、選んだ客先へ移す */
+function adoptPendingPhotoMemos(customer) {
+  const name = String(customer || "").trim();
+  if (!name || !state.photoMemosByCustomer) return 0;
+  const pending = state.photoMemosByCustomer[PHOTO_PENDING_KEY];
+  if (!Array.isArray(pending) || !pending.length) return 0;
+  const existing = Array.isArray(state.photoMemosByCustomer[name]) ? state.photoMemosByCustomer[name] : [];
+  const room = Math.max(0, PHOTO_MEMO_MAX - existing.length);
+  if (!room) {
+    toast("この客先の写真枠がいっぱいです。先に整理してください", "error");
+    return 0;
+  }
+  const moved = pending.slice(0, room);
+  const left = pending.slice(room);
+  state.photoMemosByCustomer[name] = [...existing, ...moved];
+  if (left.length) state.photoMemosByCustomer[PHOTO_PENDING_KEY] = left;
+  else delete state.photoMemosByCustomer[PHOTO_PENDING_KEY];
+  if (left.length) toast(`写真を ${moved.length} 枚紐づけました（残り ${left.length} 枚は枠が空くまで待ち）`);
+  else toast(`取り込み待ちの写真を ${moved.length} 枚、この客先に紐づけました`);
+  return moved.length;
+}
 
 function setCurrentPhotoMemos(list) {
-  const name = (state.customer || "").trim();
-  if (!name) return;
+  const name = (state.customer || "").trim() || PHOTO_PENDING_KEY;
   if (!state.photoMemosByCustomer) state.photoMemosByCustomer = {};
   if (!list || !list.length) delete state.photoMemosByCustomer[name];
   else state.photoMemosByCustomer[name] = list;
@@ -2838,8 +2927,17 @@ function selectCustomer(name) {
   state.custGroup = groupOfCustomer(name); // 客先のグループに合わせる
   loadCustomerItems(name);
   applyCycleDeliveryDate(name);
+  const adopted = adoptPendingPhotoMemos(name);
   render();
-  pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
+  const afterPull = () => {
+    if (adopted) {
+      pushSharedPhotoDraft().catch(() => {});
+    }
+  };
+  pullSharedPhotoDraft().then(changed => {
+    if (changed) render();
+    afterPull();
+  }).catch(() => { afterPull(); });
 }
 
 function openItemAdd(tab = "free") {
@@ -3168,12 +3266,10 @@ function compressImageFile(file) {
 }
 
 async function addPhotoMemoFromFile(file) {
-  if (!(state.customer || "").trim()) {
-    toast("先に客先を選んでください", "error");
-    return;
-  }
   if (currentPhotoMemos().length >= PHOTO_MEMO_MAX) {
-    toast(`この客先の写真メモは最大${PHOTO_MEMO_MAX}枚までです`, "error");
+    toast(state.customer
+      ? `この客先の写真メモは最大${PHOTO_MEMO_MAX}枚までです`
+      : `取り込み待ちの写真は最大${PHOTO_MEMO_MAX}枚までです。先に客先を選んで紐づけてください`, "error");
     return;
   }
   try {
@@ -3183,6 +3279,10 @@ async function addPhotoMemoFromFile(file) {
       { id: "p" + Date.now() + Math.random().toString(36).slice(2, 6), dataUrl, takenAt: new Date().toISOString() }
     ]);
     render();
+    if (!(state.customer || "").trim()) {
+      toast("写真を取り込みました。客先を選ぶと紐づきます");
+      return;
+    }
     const shared = await pushSharedPhotoDraft();
     if (shared && shared.ok) {
       toast(`${state.customer} の写真メモを追加しました（他端末・伝票と共有）`);
@@ -3850,7 +3950,7 @@ function render() {
         <aside class="numpad-wrap${showNumpad ? "" : " hidden"}${state.focus ? "" : " disabled"}" aria-label="テンキー">
           ${state.tab === 0 ? `
           <div style="flex-shrink:0;margin-bottom:8px">
-            <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します" ${state.customer && state.items.length ? "" : "disabled"}>📷 手書き台帳を撮る<small>点数が自動で入ります（あとで確認）</small></button>
+            <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
             <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
           </div>` : ""}
           <div class="sidebar-actions">
@@ -3867,7 +3967,7 @@ function render() {
           <div style="margin-top:8px;flex-shrink:0;display:flex;flex-direction:column;gap:8px">
             <button type="button" class="item-add-btn" id="btn-item-add" ${state.customer ? "" : "disabled"}>＋ 品目を追加</button>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn btn-ghost" id="btn-photo-memo" title="この客先の写真メモ" aria-label="写真メモ" ${state.customer ? "" : "disabled"} style="padding:6px 10px;font-size:16px;min-width:40px;opacity:.75">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
+              <button type="button" class="btn btn-ghost" id="btn-photo-memo" title="${state.customer ? "この客先の写真メモ" : "写真メモ（客先はあとで紐づけ）"}" aria-label="写真メモ" style="padding:6px 10px;font-size:16px;min-width:40px;opacity:.75">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
               <input type="file" id="photo-memo-input" accept="image/*" capture="environment" style="display:none">
               <div class="photo-memo-thumbs">${currentPhotoMemos().map(p => `
                 <div class="photo-memo-thumb" style="width:40px;height:40px">
@@ -4080,6 +4180,22 @@ function render() {
       });
       applyPaperScanToItems();
     };
+    const pickQ = document.getElementById("paper-scan-pick-q");
+    if (pickQ) {
+      pickQ.oninput = () => {
+        if (!state.paperScan || state.paperScan.phase !== "pickCustomer") return;
+        state.paperScan.pickQuery = String(pickQ.value || "");
+        render();
+        const again = document.getElementById("paper-scan-pick-q");
+        if (again) {
+          again.focus();
+          try { again.setSelectionRange(again.value.length, again.value.length); } catch {}
+        }
+      };
+    }
+    document.querySelectorAll("[data-paper-pick-cust]").forEach(btn => {
+      btn.onclick = () => continuePaperScanWithCustomer(btn.dataset.paperPickCust);
+    });
     const overlay = document.getElementById("paper-scan-overlay");
     if (overlay) overlay.onclick = e => {
       if (e.target === overlay && !state.paperScan.busy) closePaperScan();
@@ -4097,9 +4213,10 @@ function render() {
   const photoInput = document.getElementById("photo-memo-input");
   if (photoBtn && photoInput) {
     photoBtn.onclick = () => {
-      if (!state.customer) { toast("先に客先を選んでください", "error"); return; }
       if (currentPhotoMemos().length >= PHOTO_MEMO_MAX) {
-        toast(`この客先の写真メモは最大${PHOTO_MEMO_MAX}枚までです`, "error");
+        toast(state.customer
+          ? `この客先の写真メモは最大${PHOTO_MEMO_MAX}枚までです`
+          : `取り込み待ちの写真は最大${PHOTO_MEMO_MAX}枚までです。先に客先を選んで紐づけてください`, "error");
         return;
       }
       photoInput.value = "";
