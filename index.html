@@ -171,6 +171,10 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .btn-paper-scan:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
 .btn-paper-scan:active:not(:disabled){transform:scale(.98)}
 .btn-paper-scan small{display:block;font-size:12px;font-weight:600;opacity:.92;margin-top:4px}
+.app-update-banner{position:fixed;left:12px;right:12px;bottom:12px;z-index:10050;padding:14px 16px;border:none;border-radius:12px;background:#0b5cab;color:#fff;font-family:inherit;font-size:16px;font-weight:800;line-height:1.35;text-align:left;cursor:pointer;box-shadow:0 8px 28px rgba(11,92,171,.45);animation:appUpdatePulse 1.8s ease-in-out infinite}
+.app-update-banner span{display:block;margin-top:4px;font-size:13px;font-weight:600;opacity:.92}
+.app-update-banner:disabled{opacity:.85;cursor:wait;animation:none}
+@keyframes appUpdatePulse{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
 .detail-panel{background:#fff;border-radius:16px 16px 0 0;width:100%;max-width:720px;max-height:85vh;overflow:auto;padding:16px}
 .detail-panel h2{font-size:18px;margin-bottom:4px}
 .detail-table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}
@@ -397,32 +401,112 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v71";
-function registerServiceWorkerLater() {
-  if (!("serviceWorker" in navigator)) return;
-  const run = async () => {
-    try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=71", { updateViaCache: "none" });
-      try { await reg.update(); } catch {}
-      if (reg.waiting) {
-        try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch {}
-      }
-      reg.addEventListener("updatefound", () => {
-        const sw = reg.installing;
-        if (!sw) return;
+const APP_BUILD = "20261201-v72";
+/** 新しい版が来たらバナーを出す（勝手に再読込しない） */
+function markAppUpdateReady() {
+  if (window._lgReloading) return;
+  if (state && state.updateReady) {
+    ensureAppUpdateBanner();
+    return;
+  }
+  if (state) state.updateReady = true;
+  ensureAppUpdateBanner();
+}
+function ensureAppUpdateBanner() {
+  const ready = !!(state && state.updateReady) && !window._lgReloading;
+  let el = document.getElementById("app-update-banner");
+  if (!ready) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("button");
+    el.id = "app-update-banner";
+    el.type = "button";
+    el.className = "app-update-banner";
+    el.setAttribute("aria-live", "polite");
+    document.body.appendChild(el);
+  }
+  el.disabled = false;
+  el.innerHTML = "機能が更新されました<br><span>ここをタップして反映（アプリの再起動は不要）</span>";
+  el.onclick = () => { applyAppUpdateNow(); };
+}
+async function applyAppUpdateNow() {
+  if (window._lgReloading) return;
+  window._lgReloading = true;
+  const el = document.getElementById("app-update-banner");
+  if (el) {
+    el.disabled = true;
+    el.innerHTML = "更新を反映しています…<br><span>しばらくお待ちください</span>";
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg?.waiting) {
+      reg.waiting.postMessage({ type: "SKIP_WAITING" });
+    } else if (reg?.installing) {
+      const sw = reg.installing;
+      await new Promise(resolve => {
+        const done = () => resolve();
         sw.addEventListener("statechange", () => {
-          if (sw.state === "installed" && navigator.serviceWorker.controller) {
-            try { sessionStorage.setItem("lg_sw_updated", "1"); } catch {}
+          if (sw.state === "installed" || sw.state === "activated") {
+            try { sw.postMessage({ type: "SKIP_WAITING" }); } catch {}
+            done();
           }
         });
+        setTimeout(done, 2000);
       });
+    }
+  } catch {}
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.map(k => caches.delete(k)));
+  } catch {}
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set("_refresh", String(Date.now()));
+    location.replace(url.pathname + url.search + url.hash);
+  } catch {
+    location.reload();
+  }
+}
+function registerServiceWorkerLater() {
+  if (!("serviceWorker" in navigator)) return;
+  const watchReg = reg => {
+    if (!reg) return;
+    if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
+    reg.addEventListener("updatefound", () => {
+      const sw = reg.installing;
+      if (!sw) return;
+      sw.addEventListener("statechange", () => {
+        if (sw.state === "installed" && navigator.serviceWorker.controller) markAppUpdateReady();
+      });
+    });
+  };
+  const run = async () => {
+    try {
+      const reg = await navigator.serviceWorker.register("./sw.js?v=72", { updateViaCache: "none" });
+      watchReg(reg);
+      try { await reg.update(); } catch {}
+      if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
     } catch {}
   };
   setTimeout(run, 200);
+  // 画面に戻ったとき・定期的に新しい版を確認
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    navigator.serviceWorker.getRegistration().then(reg => {
+      if (!reg) return;
+      watchReg(reg);
+      reg.update().catch(() => {});
+    }).catch(() => {});
+  });
+  setInterval(() => {
+    navigator.serviceWorker.getRegistration().then(reg => reg && reg.update().catch(() => {})).catch(() => {});
+  }, 5 * 60 * 1000);
+  // ユーザーがバナーを押したあとの切替だけ再読込（作業中の勝手な再読込はしない）
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (window._lgReloading) return;
-    window._lgReloading = true;
-    location.reload();
+    if (!window._lgReloading) return;
+    try { location.reload(); } catch {}
   });
 }
 
@@ -1470,7 +1554,8 @@ const state = {
   custGroup: null, // 入力画面で選んでいるグループ（null=未設定→客先から決める、""=すべて）
   photoMemosByCustomer: {}, // 客先名 → [{ id, dataUrl, takenAt }]（選んでいる客先だけの写真）
   photoView: null, // 拡大表示中の dataUrl
-  paperScan: null // { busy, progress, imageUrl, rows:[{name,qty,raw}] }
+  paperScan: null, // { busy, progress, imageUrl, rows:[{name,qty,raw}] }
+  updateReady: false // 新しい版のSWが待ち → バナー表示
 };
 
 const PHOTO_MEMO_MAX = 3;
@@ -3461,6 +3546,7 @@ function renderLogin(notice) {
   document.getElementById("login-btn").onclick = doLogin;
   passInput.onkeydown = e => { if (e.key === "Enter") doLogin(); };
   bindInstallButtons();
+  ensureAppUpdateBanner();
 }
 
 function renderItemRow(it, i) {
@@ -3907,6 +3993,7 @@ function esc(s) {
 
 function render() {
   if (!isActiveSession()) return;
+  ensureAppUpdateBanner();
   applyDeviceLayout();
   const showNumpad = state.tab === 0;
   const focusLabel = state.focus
