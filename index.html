@@ -488,7 +488,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v88-scanner-phase-a";
+const APP_BUILD = "20261201-v89-warp-watchdog";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -578,7 +578,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=88", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=89", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -2518,95 +2518,64 @@ async function startPaperScanFromFile(file) {
   try { alignedUrl = await cropDataUrlToPaperGuide(dataUrl); } catch {}
   await startPaperScanFromDataUrl(alignedUrl, { aligned: true });
 }
-/** 試験: 撮影画像全体から紙を検出→台形補正。失敗時は OCR に渡さない */
-async function runPaperWarpAssistFromDataUrl(dataUrl) {
+/** 補正ジョブの世代。キャンセル／タイムアウト後の遅延結果を無視する */
+let _paperWarpJobId = 0;
+const PAPER_WARP_WATCHDOG_MS = 18000;
+
+function setPaperWarpStatus(text, jobId) {
+  if (!state.paperScan || state.paperScan.phase !== "warping") return;
+  if (jobId != null && state.paperScan.warpJobId !== jobId) return;
+  state.paperScan.ocrStatus = text;
+  const el = document.getElementById("paper-scan-progress");
+  if (el) el.textContent = text;
+  try { console.info("[PaperWarpUI]", text); } catch {}
+}
+
+function cancelPaperWarpJob(reason) {
+  const jobId = state.paperScan && state.paperScan.warpJobId;
+  _paperWarpJobId += 1; // 進行中ジョブを無効化
+  try {
+    if (window.PaperWarp && typeof window.PaperWarp.resetOpenCvWorker === "function") {
+      window.PaperWarp.resetOpenCvWorker(reason || "cancel");
+    }
+  } catch {}
+  try { delete window.__paperWarpCvProgress; } catch {}
+  const imageUrl = (state.paperScan && state.paperScan.imageUrl) || "";
   state.paperScan = {
-    phase: "warping",
-    busy: true,
-    progress: 0.1,
-    imageUrl: dataUrl,
-    camError: "",
-    rows: [],
-    ocrStatus: "紙を検出して補正しています…"
+    phase: "warpFail",
+    busy: false,
+    imageUrl,
+    annotatedUrl: "",
+    warpedUrl: "",
+    warpHint: reason === "timeout"
+      ? "補正が時間内に終わりませんでした。軽量検出で撮り直すか、従来方式を試してください。"
+      : "補正を中止しました。もう一度撮るか、従来方式に切り替えられます。",
+    warpReason: reason || "cancelled",
+    warpMeta: { cancelledJobId: jobId },
+    corners: null
   };
   render();
-  if (!window.PaperWarp || typeof window.PaperWarp.detectAndWarp !== "function") {
-    state.paperScan = {
-      phase: "warpFail",
-      busy: false,
-      imageUrl: dataUrl,
-      annotatedUrl: "",
-      warpedUrl: "",
-      warpHint: "補正モジュールを読み込めませんでした。ページを再読み込みするか、従来方式に切り替えてください。",
-      warpReason: "no_module",
-      warpMeta: null,
-      corners: null
-    };
-    render();
-    return;
-  }
-  if (typeof window.PaperWarp.ensureOpenCv === "function") {
-    try {
-      window.__paperWarpCvProgress = msg => {
-        if (!state.paperScan || state.paperScan.phase !== "warping") return;
-        const sec = msg && msg.elapsedMs != null ? Math.round(msg.elapsedMs / 1000) : "";
-        state.paperScan.ocrStatus = `補正部品を準備中（初回のみ・裏で処理）${sec !== "" ? ` ${sec}秒` : ""}…`;
-        const el = document.getElementById("paper-scan-progress");
-        if (el) el.textContent = state.paperScan.ocrStatus;
-      };
-      if (state.paperScan) {
-        state.paperScan.ocrStatus = "補正部品を準備中（初回のみ・裏で処理）…";
-        render();
-      }
-      await window.PaperWarp.ensureOpenCv();
-    } catch (e) {
-      console.warn("OpenCV preload failed; native fallback only", e);
-      toast("OpenCVの準備に失敗したので、軽量検出だけで続けます", "error");
-    } finally {
-      try { delete window.__paperWarpCvProgress; } catch {}
-    }
-  }
-  if (state.paperScan) {
-    state.paperScan.phase = "warping";
-    state.paperScan.ocrStatus = "紙を検出して補正しています…";
-    render();
-  }
-  let result;
-  try {
-    result = await window.PaperWarp.detectAndWarp(dataUrl, {
-      aspect: PAPER_FORM.aspect,
-      form: PAPER_FORM,
-      detectMaxEdge: 960,
-      outMaxEdge: 1600,
-      useOpenCv: true
-    });
-  } catch (e) {
-    console.error(e);
-    result = {
-      ok: false,
-      reason: "exception",
-      hint: "補正中にエラーが起きました。もう一度撮るか、従来方式を試してください。",
-      sourceUrl: dataUrl
-    };
-  }
-  if (!result || !result.ok || !result.dataUrl) {
-    state.paperScan = {
-      phase: "warpFail",
-      busy: false,
-      imageUrl: result && result.sourceUrl ? result.sourceUrl : dataUrl,
-      annotatedUrl: (result && result.annotatedUrl) || "",
-      warpedUrl: (result && result.warpedUrl) || "",
-      warpHint: (result && result.hint) || "紙を検出できませんでした。四隅が見えるように撮ってください。",
-      warpReason: (result && result.reason) || "unknown",
-      warpMeta: (result && result.meta) || null,
-      corners: (result && result.corners) || null,
-      elapsedMs: result && result.elapsedMs,
-      engine: (result && result.engine) || "",
-      method: (result && (result.method || (result.meta && result.meta.method))) || ""
-    };
-    render();
-    return;
-  }
+}
+
+function showPaperWarpFail(dataUrl, result) {
+  state.paperScan = {
+    phase: "warpFail",
+    busy: false,
+    imageUrl: result && result.sourceUrl ? result.sourceUrl : dataUrl,
+    annotatedUrl: (result && result.annotatedUrl) || "",
+    warpedUrl: (result && result.warpedUrl) || "",
+    warpHint: (result && result.hint) || "紙を検出できませんでした。四隅が見えるように撮ってください。",
+    warpReason: (result && result.reason) || "unknown",
+    warpMeta: (result && result.meta) || null,
+    corners: (result && result.corners) || null,
+    elapsedMs: result && result.elapsedMs,
+    engine: (result && result.engine) || "",
+    method: (result && (result.method || (result.meta && result.meta.method))) || ""
+  };
+  render();
+}
+
+function showPaperWarpPreview(dataUrl, result) {
   state.paperScan = {
     phase: "warpPreview",
     busy: false,
@@ -2620,6 +2589,134 @@ async function runPaperWarpAssistFromDataUrl(dataUrl) {
     method: result.method || (result.meta && result.meta.method) || ""
   };
   render();
+}
+
+/**
+ * 撮影画像全体から紙を検出→台形補正。
+ * OpenCV待ちで永久停止しない（native優先・短タイムアウト・キャンセル可）。
+ */
+async function runPaperWarpAssistFromDataUrl(dataUrl) {
+  stopPaperScannerLoop();
+  const jobId = ++_paperWarpJobId;
+  state.paperScan = {
+    phase: "warping",
+    busy: true,
+    progress: 0.1,
+    imageUrl: dataUrl,
+    camError: "",
+    rows: [],
+    warpJobId: jobId,
+    ocrStatus: "撮影ループを停止し、補正を開始します…"
+  };
+  render();
+
+  if (!window.PaperWarp || typeof window.PaperWarp.detectAndWarp !== "function") {
+    showPaperWarpFail(dataUrl, {
+      reason: "no_module",
+      hint: "補正モジュールを読み込めませんでした。ページを再読み込みするか、従来方式に切り替えてください。"
+    });
+    return;
+  }
+
+  const stillActive = () =>
+    state.paperScan &&
+    state.paperScan.phase === "warping" &&
+    state.paperScan.warpJobId === jobId &&
+    jobId === _paperWarpJobId;
+
+  let watchdog = null;
+  const watchdogPromise = new Promise(resolve => {
+    watchdog = setTimeout(() => resolve({ __watchdog: true }), PAPER_WARP_WATCHDOG_MS);
+  });
+
+  const runDetect = async (useOpenCv, label) => {
+    if (!stillActive()) return { __aborted: true };
+    setPaperWarpStatus(label, jobId);
+    window.__paperWarpCvProgress = msg => {
+      if (!stillActive()) return;
+      const sec = msg && msg.elapsedMs != null ? Math.round(msg.elapsedMs / 1000) : "";
+      const stage = (msg && msg.message) || "opencv";
+      setPaperWarpStatus(
+        useOpenCv
+          ? `補正部品を準備中（最大約10秒・過ぎたら軽量検出）${stage}${sec !== "" ? ` ${sec}秒` : ""}…`
+          : "軽量検出で補正しています…",
+        jobId
+      );
+    };
+    try {
+      const result = await window.PaperWarp.detectAndWarp(dataUrl, {
+        aspect: PAPER_FORM.aspect,
+        form: PAPER_FORM,
+        detectMaxEdge: useOpenCv ? 960 : 720,
+        outMaxEdge: 1600,
+        useOpenCv: !!useOpenCv,
+        openCvInitMs: 10000,
+        openCvDetectMs: 6000
+      });
+      return result;
+    } finally {
+      try { delete window.__paperWarpCvProgress; } catch {}
+    }
+  };
+
+  let result;
+  try {
+    // 1) native を先に（OpenCV初期化待ちで止めない）
+    const nativeRace = Promise.race([
+      runDetect(false, "軽量検出で紙を探しています…"),
+      watchdogPromise
+    ]);
+    result = await nativeRace;
+    if (!stillActive()) return;
+    if (result && result.__watchdog) {
+      console.warn("[PaperWarpUI] watchdog during native");
+      try { window.PaperWarp.resetOpenCvWorker?.("watchdog-native"); } catch {}
+      cancelPaperWarpJob("timeout");
+      return;
+    }
+    if (result && result.__aborted) return;
+
+    // 2) native 成功ならそれで確定（OpenCVは任意強化だが、止まらないことを優先してスキップ）
+    //    native 失敗のときだけ短時間 OpenCV を試し、だめなら失敗画面へ
+    if (!(result && result.ok && result.dataUrl)) {
+      setPaperWarpStatus("軽量検出で特定できず、強化検出を短時間試します…", jobId);
+      const cvRace = Promise.race([
+        runDetect(true, "強化検出を試しています（失敗しても軽量結果へ戻ります）…"),
+        new Promise(resolve => setTimeout(() => resolve({ __cvTimeout: true }), 12000))
+      ]);
+      const cvResult = await cvRace;
+      if (!stillActive()) return;
+      if (cvResult && cvResult.__cvTimeout) {
+        console.warn("[PaperWarpUI] OpenCV attempt timed out; keep native failure");
+        try { window.PaperWarp.resetOpenCvWorker?.("cv-attempt-timeout"); } catch {}
+      } else if (cvResult && !cvResult.__aborted) {
+        result = cvResult;
+      }
+    }
+  } catch (e) {
+    console.error("[PaperWarpUI] exception", e);
+    result = {
+      ok: false,
+      reason: "exception",
+      hint: "補正中にエラーが起きました。もう一度撮るか、従来方式を試してください。",
+      sourceUrl: dataUrl
+    };
+  } finally {
+    if (watchdog) clearTimeout(watchdog);
+    try { delete window.__paperWarpCvProgress; } catch {}
+  }
+
+  if (!stillActive()) return;
+
+  if (!result || result.__watchdog || result.__aborted) {
+    cancelPaperWarpJob(result && result.__watchdog ? "timeout" : "cancelled");
+    return;
+  }
+  if (!result.ok || !result.dataUrl) {
+    showPaperWarpFail(dataUrl, result);
+    return;
+  }
+  showPaperWarpPreview(dataUrl, result);
 }
 function continuePaperScanAfterWarpPreview() {
   const url = state.paperScan && state.paperScan.warpedUrl;
@@ -2803,6 +2900,10 @@ async function continuePaperScanWithCustomer(name) {
   await startPaperScanFromDataUrl(dataUrl, { skipCustomerOcr: true, aligned: true });
 }
 function closePaperScan() {
+  if (state.paperScan && state.paperScan.phase === "warping") {
+    _paperWarpJobId += 1;
+    try { window.PaperWarp?.resetOpenCvWorker?.("close"); } catch {}
+  }
   stopPaperScanCamera();
   state.paperScan = null;
   render();
@@ -2874,9 +2975,16 @@ function renderPaperScanModal() {
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙を補正中">
         <h3 style="font-size:17px;margin:0 0 8px">紙を検出して補正中…</h3>
-        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px">端末内だけで処理しています（外部送信なし）。</p>
+        <p style="font-size:12px;color:#5a7a90;margin:0 0 12px">端末内だけで処理しています。長くかかる場合は中止できます。</p>
         ${ps.imageUrl ? `<img class="paper-scan-preview" src="${ps.imageUrl}" alt="撮影画像">` : ""}
         <div id="paper-scan-progress" style="font-size:13px;color:#0288D1;font-weight:700;margin-top:10px">${esc(ps.ocrStatus || "処理中…")}</div>
+        <div class="paper-scan-actions" style="justify-content:stretch;gap:8px;margin-top:14px">
+          <button type="button" class="btn btn-ghost" id="paper-scan-warp-cancel" style="flex:1;min-height:48px;font-weight:800">補正を中止</button>
+          <button type="button" class="btn btn-primary" id="paper-scan-retake" style="flex:1;min-height:48px;font-weight:900">撮り直す</button>
+        </div>
+        <div class="paper-scan-actions" style="justify-content:flex-start">
+          <button type="button" class="btn btn-ghost" id="paper-scan-switch-classic">従来方式へ切替</button>
+        </div>
       </div>
     </div>`;
   }
@@ -5339,6 +5447,10 @@ function render() {
     const cancelBottom = document.getElementById("paper-scan-cancel-bottom");
     if (cancelBottom) cancelBottom.onclick = () => closePaperScan();
     const retakeFn = () => {
+      if (state.paperScan && state.paperScan.phase === "warping") {
+        _paperWarpJobId += 1;
+        try { window.PaperWarp?.resetOpenCvWorker?.("retake"); } catch {}
+      }
       stopPaperScanCamera();
       openPaperScanPicker();
     };
@@ -5346,6 +5458,8 @@ function render() {
     if (retake) retake.onclick = retakeFn;
     const retakeBottom = document.getElementById("paper-scan-retake-bottom");
     if (retakeBottom) retakeBottom.onclick = retakeFn;
+    const warpCancel = document.getElementById("paper-scan-warp-cancel");
+    if (warpCancel) warpCancel.onclick = () => cancelPaperWarpJob("cancelled");
     const shutter = document.getElementById("paper-scan-shutter");
     if (shutter) shutter.onclick = () => capturePaperScanFromVideo();
     const pickFile = document.getElementById("paper-scan-pick-file");
@@ -5384,7 +5498,13 @@ function render() {
     const warpContinue = document.getElementById("paper-scan-warp-continue");
     if (warpContinue) warpContinue.onclick = () => continuePaperScanAfterWarpPreview();
     const switchClassic = document.getElementById("paper-scan-switch-classic");
-    if (switchClassic) switchClassic.onclick = () => switchPaperScanToClassicAndRetake();
+    if (switchClassic) switchClassic.onclick = () => {
+      if (state.paperScan && state.paperScan.phase === "warping") {
+        _paperWarpJobId += 1;
+        try { window.PaperWarp?.resetOpenCvWorker?.("switch-classic"); } catch {}
+      }
+      switchPaperScanToClassicAndRetake();
+    };
     const apply = document.getElementById("paper-scan-apply");
     if (apply) apply.onclick = () => {
       document.querySelectorAll("[data-paper-qty]").forEach(inp => {

@@ -497,8 +497,21 @@
   }
 
   const OPENCV_WORKER_URL = "./paper-warp-cv.worker.js";
+  const OPENCV_INIT_TIMEOUT_MS = 10000;
+  const OPENCV_DETECT_TIMEOUT_MS = 6000;
   let _cvWorker = null;
   let _cvWorkerReady = null;
+
+  function resetOpenCvWorker(reason) {
+    try {
+      if (_cvWorker) _cvWorker.terminate();
+    } catch {}
+    _cvWorker = null;
+    _cvWorkerReady = null;
+    try {
+      if (typeof console !== "undefined") console.warn("[PaperWarp] OpenCV worker reset", reason || "");
+    } catch {}
+  }
 
   /** 検出用のみ: 局所コントラスト（机と紙の明暗差が弱い写真向け）。OCR画像には使わない */
   function localContrastGray(gray, w, h) {
@@ -515,15 +528,21 @@
     return quads.map(q => ({ method: methodPrefix || "native-blob", cornersDet: orderCorners(q) }));
   }
 
-  function ensureOpenCv() {
-    if (_cvWorkerReady) return _cvWorkerReady;
+  function ensureOpenCv(timeoutMs) {
+    const limit = Math.max(1000, Number(timeoutMs) || OPENCV_INIT_TIMEOUT_MS);
+    if (_cvWorkerReady) {
+      return Promise.race([
+        _cvWorkerReady,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("OpenCV worker init timeout")), limit))
+      ]);
+    }
     _cvWorkerReady = new Promise((resolve, reject) => {
       try {
         const worker = new Worker(OPENCV_WORKER_URL);
         _cvWorker = worker;
         const timer = setTimeout(() => {
           reject(new Error("OpenCV worker init timeout"));
-        }, 300000);
+        }, limit);
         worker.onmessage = ev => {
           const msg = ev.data || {};
           if (msg.type === "progress") {
@@ -544,24 +563,24 @@
         };
         worker.onerror = err => {
           clearTimeout(timer);
-          reject(err);
+          reject(err || new Error("OpenCV worker onerror"));
         };
         worker.postMessage({ type: "init" });
       } catch (e) {
         reject(e);
       }
     }).catch(err => {
-      _cvWorkerReady = null;
-      try { _cvWorker && _cvWorker.terminate(); } catch {}
-      _cvWorker = null;
+      resetOpenCvWorker(String(err && err.message || err));
       throw err;
     });
     return _cvWorkerReady;
   }
 
-  function detectWithOpenCvWorker(imageData, bodyTop) {
-    return ensureOpenCv().then(({ worker }) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("OpenCV detect timeout")), 60000);
+  function detectWithOpenCvWorker(imageData, bodyTop, timeouts) {
+    const initMs = (timeouts && timeouts.initMs) || OPENCV_INIT_TIMEOUT_MS;
+    const detectMs = (timeouts && timeouts.detectMs) || OPENCV_DETECT_TIMEOUT_MS;
+    return ensureOpenCv(initMs).then(({ worker }) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("OpenCV detect timeout")), detectMs);
       const onMsg = ev => {
         const msg = ev.data || {};
         if (msg.type === "detectResult") {
@@ -671,17 +690,24 @@
 
     let opencvError = "";
     let opencvUsed = false;
+    // native 候補は既にある。OpenCVは短時間だけ試し、失敗・遅延では絶対に止めない
     if (wantOpenCv) {
       try {
-        // 局所コントラスト後の画像を Worker へ（検出専用）
         const boosted = localContrastGray(blurred, det.w, det.h);
         const idata = grayToImageData(boosted, det.w, det.h);
-        const cvCands = await detectWithOpenCvWorker(idata, form.bodyTop || 0.102);
+        const cvCands = await detectWithOpenCvWorker(idata, form.bodyTop || 0.102, {
+          initMs: Number(opts && opts.openCvInitMs) || OPENCV_INIT_TIMEOUT_MS,
+          detectMs: Number(opts && opts.openCvDetectMs) || OPENCV_DETECT_TIMEOUT_MS
+        });
         opencvUsed = true;
         allCands.push(...(cvCands || []));
       } catch (e) {
-        console.warn("OpenCV unavailable", e);
+        console.warn("[PaperWarp] OpenCV skipped; continue with native", e);
         opencvError = String(e && e.message || e);
+        // 初期化失敗時は Worker を捨てて次回も引きずらない
+        if (/timeout|load|init|onerror/i.test(opencvError)) {
+          resetOpenCvWorker(opencvError);
+        }
       }
     }
 
@@ -881,6 +907,7 @@
     detectAndWarp,
     detectNativeFrame,
     ensureOpenCv,
+    resetOpenCvWorker,
     hintForReason,
     annotateCorners
   };
