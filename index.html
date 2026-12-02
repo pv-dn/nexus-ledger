@@ -202,6 +202,11 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .btn-paper-scan:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
 .btn-paper-scan:active:not(:disabled){transform:scale(.98)}
 .btn-paper-scan small{display:block;font-size:12px;font-weight:600;opacity:.92;margin-top:4px}
+.btn-paper-scan-scanner{width:100%;margin-top:8px;padding:14px 14px;border:1px solid #00796B;border-radius:12px;background:#00897B;color:#fff;font-size:15px;font-weight:800;line-height:1.35;cursor:pointer;font-family:inherit;box-shadow:0 3px 10px rgba(0,137,123,.35)}
+.btn-paper-scan-scanner:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn-paper-scan-scanner:active:not(:disabled){transform:scale(.98)}
+.btn-paper-scan-scanner small{display:block;font-size:11px;font-weight:600;opacity:.92;margin-top:4px}
+.paper-scan-btn-scanner{flex:0 0 auto;min-height:52px;padding:10px 12px;border:1px solid rgba(0,200,180,.55);border-radius:10px;background:rgba(0,137,123,.55);color:#fff;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;max-width:34vw;line-height:1.25}
 .app-update-banner{position:fixed;left:12px;right:12px;bottom:12px;z-index:10050;padding:14px 16px;border:none;border-radius:12px;background:#0b5cab;color:#fff;font-family:inherit;font-size:16px;font-weight:800;line-height:1.35;text-align:left;cursor:pointer;box-shadow:0 8px 28px rgba(11,92,171,.45);animation:appUpdatePulse 1.8s ease-in-out infinite}
 .app-update-banner span{display:block;margin-top:4px;font-size:13px;font-weight:600;opacity:.92}
 .app-update-banner:disabled{opacity:.85;cursor:wait;animation:none}
@@ -490,7 +495,11 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261201-v100-fill-aware";
+const APP_BUILD = "20261202-v101-scanner-ingest";
+const SCANNER_OCR_MAX_EDGE = 2200;
+const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
+const SHARED_SCAN_URL = "./__shared_scan__";
+const PENDING_SHARE_KEY = "lg_pending_share_scan";
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -1758,9 +1767,38 @@ function loadImageFromUrl(url) {
 function parseOcrDigits(text) {
   const raw = String(text || "").replace(/[OoＤＤ]/g, "0").replace(/[Il|]/g, "1").replace(/[^\d]/g, "");
   if (!raw) return { qty: "", raw: String(text || "").trim() };
+  // 空欄ノイズで長い桁や異常値を点数にしない
+  if (raw.length > 4) return { qty: "", raw };
   const n = parseInt(raw, 10);
-  if (!Number.isFinite(n)) return { qty: "", raw };
+  if (!Number.isFinite(n) || n < 0 || n > 9999) return { qty: "", raw };
   return { qty: String(n), raw };
+}
+
+/** ScanSnapのファイル名から客先らしき文字列を拾う（自動確定には使わない） */
+function customerHintFromScanFileName(fileName) {
+  let s = String(fileName || "").replace(/\.[^.]+$/i, "");
+  s = s.replace(/[_\-\s]*\d{8,}[_\-\s]*.*$/, "");
+  s = s.replace(/^(scan|img|image|document|doc|pdf)[_\-\s]*/i, "");
+  s = s.replace(/[_\-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (s.length < 2 || /^[\d\s]+$/.test(s)) return "";
+  return s.slice(0, 40);
+}
+
+function measureBinaryInkRatio(canvas) {
+  try {
+    const ctx = canvas.getContext("2d");
+    const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let dark = 0;
+    let n = 0;
+    const step = Math.max(4, Math.floor((width * height) / 4000) * 4);
+    for (let i = 0; i < data.length; i += step) {
+      n += 1;
+      if (data[i] < 48) dark += 1;
+    }
+    return n ? dark / n : 0;
+  } catch {
+    return 0;
+  }
 }
 /**
  * OCR用に長辺を抑える。
@@ -2206,13 +2244,14 @@ function scoreItemNameMatch(ocrText, itemName) {
   return Math.min(100, Math.round(Math.max(lev * 100, lcs * 100, seq * 100)));
 }
 /** 紙レイアウト想定: 品名|点数|洗い|仕上げ|包装。品名を読んでマスタに照合 */
-async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
+async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {}) {
   let Tesseract;
   try {
     Tesseract = await ensureTesseract();
   } catch (e) {
     throw new Error("読み取り部品の取得に失敗しました。Wi-Fiを確認して、もう一度開いてください");
   }
+  const scannerMode = opts && opts.source === "scanner";
   // 検出用縮小とは分離。点数の手書きを残すため長辺 2200 まで許可
   const srcImg = await loadImageFromUrl(dataUrl);
   const slim = await shrinkDataUrlForOcr(dataUrl, 2200);
@@ -2226,7 +2265,8 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
   fctx.drawImage(img, 0, 0, w, h);
   const imageSizes = {
     warpedSource: { w: srcImg.width, h: srcImg.height },
-    ocrInput: { w, h, maxEdge: slim.maxEdge, scaled: !!slim.scaled }
+    ocrInput: { w, h, maxEdge: slim.maxEdge, scaled: !!slim.scaled },
+    source: scannerMode ? "scanner" : (opts.source || "camera")
   };
 
   const bodyTop = Math.round(h * PAPER_FORM.bodyTop);
@@ -2308,12 +2348,18 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress) {
           tessedit_pageseg_mode: "7"
         });
       } catch {}
-      // 点数列は左右の罫線を少し避け、拡大して数字OCRへ
-      const qx = tensuX + Math.round(tensuW * 0.08);
-      const qw = Math.max(24, Math.round(tensuW * 0.72));
+      // 点数列のみ。スキャナー時は右隣の洗い欄へ食み出さないよう狭く切る
+      const qx = tensuX + Math.round(tensuW * (scannerMode ? 0.05 : 0.08));
+      const qw = Math.max(24, Math.round(tensuW * (scannerMode ? 0.52 : 0.72)));
       const qtyCell = cropCell(qx, y + padY, qw, hh, 4.5, "qty");
       const qtyRes = await worker.recognize(qtyCell);
-      const parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
+      let parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
+      // 空欄を罫線ノイズで数字化しない（インクがほぼ無いセルは空のまま）
+      if (parsed.qty) {
+        const ink = measureBinaryInkRatio(qtyCell);
+        const minInk = scannerMode ? 0.0045 : 0.003;
+        if (ink < minInk) parsed = { qty: "", raw: parsed.raw };
+      }
       if (!paperName && !parsed.qty) {
         emptyStreak += 1;
         if (emptyStreak >= 2 && i >= 3) break;
@@ -2825,6 +2871,190 @@ async function startPaperScanFromFile(file) {
   try { alignedUrl = await cropDataUrlToPaperGuide(dataUrl); } catch {}
   await startPaperScanFromDataUrl(alignedUrl, { aligned: true });
 }
+
+/** スキャナー画像用：長辺を抑えて JPEG dataURL 化（カメラガイド枠は使わない） */
+function resizeImageFileToDataUrl(file, maxEdge = SCANNER_OCR_MAX_EDGE) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let w = img.width;
+      let h = img.height;
+      const maxE = Math.max(w, h) || 1;
+      if (maxE > maxEdge) {
+        const s = maxEdge / maxE;
+        w = Math.max(1, Math.round(w * s));
+        h = Math.max(1, Math.round(h * s));
+      }
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL("image/jpeg", 0.92));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("画像を開けませんでした"));
+    };
+    img.src = url;
+  });
+}
+
+let _pdfJsLoading = null;
+async function ensurePdfJs() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  if (_pdfJsLoading) return _pdfJsLoading;
+  _pdfJsLoading = import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs")
+    .then(mod => {
+      mod.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
+      window.pdfjsLib = mod;
+      return mod;
+    })
+    .catch(err => {
+      _pdfJsLoading = null;
+      throw err;
+    });
+  return _pdfJsLoading;
+}
+
+async function pdfFileFirstPageToDataUrl(file) {
+  const pdfjs = await ensurePdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjs.getDocument({ data }).promise;
+  const page = await pdf.getPage(1);
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(2.5, SCANNER_OCR_MAX_EDGE / Math.max(base.width, base.height, 1));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(viewport.width));
+  canvas.height = Math.max(1, Math.round(viewport.height));
+  await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport }).promise;
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
+/** JPEG推奨。PDFは1ページ目だけ端末内で画像化（外部OCR送信なし） */
+async function normalizeScannerFileToDataUrl(file) {
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  const isPdf = type === "application/pdf" || name.endsWith(".pdf");
+  if (isPdf) {
+    try {
+      return await pdfFileFirstPageToDataUrl(file);
+    } catch (e) {
+      console.error(e);
+      throw new Error("PDFの画像化に失敗しました。ScanSnap HomeでJPEG保存して取り込んでください");
+    }
+  }
+  if (!(type.startsWith("image/") || /\.(jpe?g|png|webp|gif)$/.test(name))) {
+    throw new Error("JPEG（推奨）またはPDFを選んでください");
+  }
+  return resizeImageFileToDataUrl(file);
+}
+
+/**
+ * スキャナー専用経路: カメラ用ガイドクロップ／detectAndWarp を通さない。
+ * ScanSnap等の正立フルページ画像をそのまま PAPER_FORM OCR へ渡す。
+ * 確認UIを経るまで保存しない。ファイル名の客先は補助表示のみ。
+ */
+async function startPaperScanFromScannerFile(file) {
+  if (!file) return;
+  toast("スキャナー画像を準備中…");
+  try {
+    const dataUrl = await normalizeScannerFileToDataUrl(file);
+    const fileNameHint = customerHintFromScanFileName(file.name);
+    stopPaperScanCamera();
+    await startPaperScanFromDataUrl(dataUrl, {
+      aligned: true,
+      source: "scanner",
+      fileNameHint,
+      warpMeta: { method: "scanner_passthrough", source: "scanner", fileName: file.name || "" }
+    });
+  } catch (e) {
+    console.error(e);
+    toast(e.message || "スキャナー画像の読込に失敗しました", "error");
+  }
+}
+
+function pickPaperScanScannerFile() {
+  const input = document.getElementById("paper-scan-scanner-input");
+  if (!input) return;
+  input.value = "";
+  input.click();
+}
+
+function rememberPendingSharedScan(meta) {
+  try {
+    sessionStorage.setItem(PENDING_SHARE_KEY, JSON.stringify({
+      at: Date.now(),
+      fileName: (meta && meta.fileName) || "",
+      type: (meta && meta.type) || ""
+    }));
+  } catch {}
+}
+
+function clearPendingSharedScan() {
+  try { sessionStorage.removeItem(PENDING_SHARE_KEY); } catch {}
+}
+
+function hasPendingSharedScan() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_SHARE_KEY);
+    if (!raw) return false;
+    const o = JSON.parse(raw);
+    // 30分以内の共有だけ自動再開（古いゴミで誤起動しない）
+    return o && o.at && (Date.now() - Number(o.at) < 30 * 60 * 1000);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Web Share Target で受けたファイルをOCRへ。
+ * 認証や再起動でクエリが落ちても Cache + sessionStorage で保持する。
+ * 認証バイパスや外部送信はしない。
+ */
+async function consumeSharedScannerImport() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const fromQuery = sp.get("share-target") === "1" || sp.get("scanner") === "1";
+    const pending = hasPendingSharedScan();
+    const cache = await caches.open(SHARED_SCAN_CACHE);
+    const res = await cache.match(SHARED_SCAN_URL);
+    if (!res) {
+      if (fromQuery || pending) {
+        clearPendingSharedScan();
+        toast("共有ファイルが見つかりませんでした。もう一度共有するか、スキャナーボタンから選んでください", "error");
+      }
+      return false;
+    }
+    if (!fromQuery && !pending) {
+      // 明示トリガが無いキャッシュは触らない（意図しない起動防止）
+      return false;
+    }
+    const blob = await res.blob();
+    const fname = res.headers.get("X-File-Name") || "scan.jpg";
+    const ftype = blob.type || res.headers.get("Content-Type") || "application/octet-stream";
+    rememberPendingSharedScan({ fileName: fname, type: ftype });
+    // 正規化成功までは Cache を残す（失敗時に再試行できるように）
+    const file = new File([blob], fname, { type: ftype });
+    await startPaperScanFromScannerFile(file);
+    await cache.delete(SHARED_SCAN_URL);
+    clearPendingSharedScan();
+    if (fromQuery) {
+      sp.delete("share-target");
+      sp.delete("scanner");
+      const q = sp.toString();
+      history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + location.hash);
+    }
+    return true;
+  } catch (e) {
+    console.error(e);
+    toast("共有スキャンの取込に失敗しました。スキャナーボタンから同じファイルを選べます", "error");
+    return false;
+  }
+}
 /** 補正ジョブの世代。キャンセル／タイムアウト後の遅延結果を無視する */
 let _paperWarpJobId = 0;
 const PAPER_WARP_WATCHDOG_MS = 18000;
@@ -3084,6 +3314,10 @@ function setPaperScanProgress(label, progress) {
 async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
   const skipCustomerOcr = !!opts.skipCustomerOcr;
   const aligned = !!opts.aligned;
+  const scanSource = opts.source || (state.paperScan && state.paperScan.source) || "camera";
+  const fileNameHint = opts.fileNameHint
+    || (state.paperScan && state.paperScan.fileNameHint)
+    || "";
   stopPaperScanCamera();
   const prevCaptureMeta = (opts && opts.captureMeta) || (state.paperScan && state.paperScan.captureMeta) || null;
   const prevWarpMeta = (opts && opts.warpMeta) || (state.paperScan && state.paperScan.warpMeta) || null;
@@ -3096,6 +3330,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     rows: [],
     detectedCustomer: "",
     detectedGroup: "",
+    source: scanSource,
+    fileNameHint,
     captureMeta: prevCaptureMeta,
     warpMeta: prevWarpMeta,
     ocrStatus: skipCustomerOcr ? "点数を読み取り中…" : "客先名を読み取り中…"
@@ -3123,6 +3359,7 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
 
     let target = null;
     let autoBound = false;
+    // ファイル名の客先は自動確定に使わない（誤登録防止）
     if (!match.lowQuality && match.chosen) {
       target = match.chosen;
       autoBound = true;
@@ -3156,7 +3393,9 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
         detectedCustomer: detected,
         detectedGroup,
         candidates: match.lowQuality ? [] : (match.candidates || []),
-        lowQuality: !!match.lowQuality
+        lowQuality: !!match.lowQuality,
+        source: scanSource,
+        fileNameHint
       };
       render();
       toast(
@@ -3184,6 +3423,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       rows: names.map(name => ({ name, qty: "", raw: "" })),
       detectedCustomer: detected,
       detectedGroup,
+      source: scanSource,
+      fileNameHint,
       captureMeta: captureMetaKeep || null,
       warpMeta: warpMetaKeep || null,
       ocrStatus: "品名と点数を読み取り中…"
@@ -3191,7 +3432,7 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     render();
     const tensu = await ocrPaperTensuFromDataUrl(workUrl, names, p => {
       setPaperScanProgress(`品名と点数を読み取り中… ${Math.round(p * 100)}%`, 0.22 + p * 0.78);
-    });
+    }, { source: scanSource });
     const rows = tensu.rows || tensu;
     const tensuMeta = tensu.meta || {};
     if (captureMetaKeep) tensuMeta.captureMeta = captureMetaKeep;
@@ -3208,6 +3449,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       tensuMeta,
       detectedCustomer: detected,
       detectedGroup,
+      source: scanSource,
+      fileNameHint,
       captureMeta: captureMetaKeep || null,
       warpMeta: warpMetaKeep || null
     };
@@ -3215,11 +3458,11 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
     if (tensuMeta.orderFallback) {
       toast("紙の品名が読めなかったので、上から順に当てています。紙とマスタの並びが違うときは手で直してください", "error");
     } else if (tensuMeta.unmatchedPaper && tensuMeta.unmatchedPaper.length) {
-      toast(`客先名OK。紙の品名を照合しましたが、マスタに無い行が ${tensuMeta.unmatchedPaper.length} 件あります。確認してください`);
+      toast(`客先名OK。紙の品名を照合しましたが、マスタに無い行が ${tensuMeta.unmatchedPaper.length} 件あります。確認してください（自動保存はしません）`);
     } else if (autoBound) {
-      toast(`紙の客先名から「${state.customer}」に紐づけました。点数を確認してください`);
+      toast(`紙の客先名から「${state.customer}」に紐づけました。点数を確認してから反映してください`);
     } else {
-      toast("紙の品名をマスタに照合しました。点数を確認してください");
+      toast("紙の品名をマスタに照合しました。点数を確認してから反映してください");
     }
     pullSharedPhotoDraft().then(changed => { if (changed) render(); }).catch(() => {});
   } catch (e) {
@@ -3245,7 +3488,15 @@ async function continuePaperScanWithCustomer(name) {
     render();
     return;
   }
-  await startPaperScanFromDataUrl(dataUrl, { skipCustomerOcr: true, aligned: true });
+  const src = (state.paperScan && state.paperScan.source) || "camera";
+  const hint = (state.paperScan && state.paperScan.fileNameHint) || "";
+  await startPaperScanFromDataUrl(dataUrl, {
+    skipCustomerOcr: true,
+    aligned: true,
+    source: src,
+    fileNameHint: hint,
+    warpMeta: (state.paperScan && state.paperScan.warpMeta) || null
+  });
 }
 function closePaperScan() {
   if (state.paperScan && state.paperScan.phase === "warping") {
@@ -3352,6 +3603,7 @@ function renderPaperScanModal() {
         </div>
         <div class="paper-scan-actions">
           <button type="button" class="paper-scan-btn-file" id="paper-scan-pick-file">画像ファイル<br>から選ぶ</button>
+          <button type="button" class="paper-scan-btn-scanner" id="paper-scan-pick-scanner">スキャナー<br>画像</button>
           <button type="button" class="paper-scan-btn-shutter" id="paper-scan-shutter" ${ps.camError ? "disabled" : ""}>シャッター</button>
         </div>
       </div>
@@ -3449,6 +3701,10 @@ function renderPaperScanModal() {
         }).join("")
       : `<div class="empty" style="padding:20px">${q ? "該当なし" : "客先がありません"}</div>`;
     const lowQ = !!ps.lowQuality;
+    const fileHint = String(ps.fileNameHint || "").trim();
+    const fileHintBox = fileHint
+      ? `<div style="padding:8px 10px;margin:0 0 10px;background:#eefaf6;border:1px solid #9ad4c4;border-radius:8px;font-size:12px;color:#1b5e50;line-height:1.45">ファイル名のヒント：<strong>${esc(fileHint)}</strong><br><span style="font-size:11px">参考情報です。この名前では自動登録しません。一覧から正しい客先を選んでください。</span></div>`
+      : "";
     const detected = lowQ
       ? `<div style="padding:10px 12px;margin:0 0 10px;background:#fff5f5;border:1px solid #e8b4b4;border-radius:8px;font-size:13px;color:#a33;line-height:1.5">客先名をうまく読めませんでした。<br><span style="font-size:12px">紙全体が枠にまっすぐ入るように、もう一度撮ってください（斜め・真っ暗・切れは苦手です）。</span>${ps.detectedCustomer ? `<br><span style="font-size:11px;color:#888">読み取り結果: ${esc(ps.detectedCustomer)}</span>` : ""}</div>`
       : (ps.detectedCustomer
@@ -3465,6 +3721,7 @@ function renderPaperScanModal() {
           </div>
         </div>
         ${detected}
+        ${fileHintBox}
         ${paperScanPreviewUrl(ps) ? `<div style="display:flex;justify-content:center;margin:0 0 10px;padding:8px;background:#eef3f8;border:1px solid #d5e2ec;border-radius:8px"><img class="paper-scan-preview" src="${paperScanPreviewUrl(ps)}" alt="補正した紙" style="max-height:min(42vh,340px);width:auto;max-width:100%;object-fit:contain;margin:0;background:#fff"></div>` : ""}
         <div class="paper-scan-actions" style="justify-content:stretch;margin:0 0 12px;gap:8px">
           <button type="button" class="btn btn-primary" id="paper-scan-retake" style="flex:1;min-height:52px;font-size:17px;font-weight:900">もう一度撮る</button>
@@ -5651,7 +5908,9 @@ function render() {
           ${state.tab === 0 ? `
           <div style="flex-shrink:0;margin-bottom:8px">
             <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
+            <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="ScanSnapなどで撮ったJPEG/PDFを、カメラ用の枠切り抜きなしで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>🖨️ スキャナー画像から読む<small>JPEG推奨・ガイド枠なし・既存OCRへ</small></button>
             <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
+            <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
           </div>` : ""}
           <div class="sidebar-actions">
             <button type="button" class="btn btn-issue" id="btn-issue">伝票を発行</button>
@@ -5865,6 +6124,17 @@ function render() {
       paperScanInput.value = "";
     };
   }
+  const paperScanScannerBtn = document.getElementById("btn-paper-scan-scanner");
+  const paperScanScannerInput = document.getElementById("paper-scan-scanner-input");
+  if (paperScanScannerBtn && paperScanScannerInput) {
+    paperScanScannerBtn.onclick = () => pickPaperScanScannerFile();
+    paperScanScannerInput.onchange = async () => {
+      const file = paperScanScannerInput.files && paperScanScannerInput.files[0];
+      if (!file) return;
+      await startPaperScanFromScannerFile(file);
+      paperScanScannerInput.value = "";
+    };
+  }
   if (state.paperScan) {
     const cancel = document.getElementById("paper-scan-cancel");
     if (cancel) cancel.onclick = () => closePaperScan();
@@ -5888,6 +6158,8 @@ function render() {
     if (shutter) shutter.onclick = () => capturePaperScanFromVideo();
     const pickFile = document.getElementById("paper-scan-pick-file");
     if (pickFile) pickFile.onclick = () => pickPaperScanFile();
+    const pickScanner = document.getElementById("paper-scan-pick-scanner");
+    if (pickScanner) pickScanner.onclick = () => pickPaperScanScannerFile();
     const modeClassic = document.getElementById("paper-scan-mode-classic");
     if (modeClassic) modeClassic.onclick = () => {
       stopPaperScannerLoop();
@@ -6259,9 +6531,18 @@ window.bootApp = async function() {
     }, 20000);
   }
   registerServiceWorkerLater();
+  // ScanSnap Home などからの共有取込（ログイン後）
+  try { await consumeSharedScannerImport(); } catch {}
 };
 
 async function startApp() {
+  // 共有直後のクエリを認証完了前に覚えておく（画面遷移で失わない）
+  try {
+    const sp = new URLSearchParams(location.search);
+    if (sp.get("share-target") === "1" || sp.get("scanner") === "1") {
+      rememberPendingSharedScan({ fileName: "", type: "pending" });
+    }
+  } catch {}
   for (const mode of [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence]) {
     try {
       await setPersistence(auth, mode);

@@ -1,4 +1,6 @@
-const CACHE_NAME = "nexus-ledger-v100";
+const CACHE_NAME = "nexus-ledger-v101";
+const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
+const SHARED_SCAN_URL = "./__shared_scan__";
 const SHELL = [
   "./index.html",
   "./guide.html",
@@ -23,7 +25,7 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME && key !== SHARED_SCAN_CACHE).map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -41,9 +43,38 @@ function isHtml(url) {
   return url.pathname.endsWith(".html") || url.pathname.endsWith("/");
 }
 
+function isShareTargetPost(request, url) {
+  if (request.method !== "POST") return false;
+  // /ledger/share-target や ./share-target どちらでも拾う
+  return /\/share-target\/?$/.test(url.pathname);
+}
+
 self.addEventListener("fetch", event => {
-  if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
+
+  // Web Share Target: ScanSnap Home などから JPEG/PDF を受け取り、台帳へ渡す
+  if (isShareTargetPost(event.request, url)) {
+    event.respondWith((async () => {
+      try {
+        const form = await event.request.formData();
+        const entry = form.get("file") || form.get("files") || form.get("media");
+        if (entry && typeof entry === "object" && typeof entry.arrayBuffer === "function") {
+          const cache = await caches.open(SHARED_SCAN_CACHE);
+          const headers = new Headers({
+            "Content-Type": entry.type || "application/octet-stream",
+            "X-File-Name": entry.name || "scan.bin"
+          });
+          await cache.put(SHARED_SCAN_URL, new Response(entry, { headers }));
+        }
+      } catch (err) {
+        console.warn("[SW] share-target failed", err);
+      }
+      return Response.redirect(new URL("./index.html?share-target=1", url).href, 303);
+    })());
+    return;
+  }
+
+  if (event.request.method !== "GET") return;
   const isFirebaseCdn = url.hostname === "www.gstatic.com";
   if (url.origin !== self.location.origin && !isFirebaseCdn) return;
 
