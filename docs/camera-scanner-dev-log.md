@@ -1068,3 +1068,76 @@ v108結果は「Share Target登録成功」と「ファイル受け渡し成功�
 画面の APP_BUILD だけ見ても POST 処理SWは分からない。v109の `URL.sw` と `ping.swBuild` でそれを分離する。業務データ消去は不要・禁止。
 
 ---
+
+## 26. 共有失敗の本命原因：日本語ファイル名 × Headers（ISO-8859-1）／v110
+
+日付: 2026-12-03  
+対象: 共有経路のみ（OCR・カメラ・業務データ変更なし）
+
+### 26.1 v109 実機で特定できた事実
+
+- 画面／controller／active／POST処理SW はすべて **v109**
+- waiting / installing なし（世代ずれではなかった）
+- `sw.stage: sw-cache-failed`
+- `sw.formParsed: yes` / fields=2 → **FormData からファイルは取れている**
+- MIME `image/jpeg` / size **201645B** / ファイル名に **日本語客先名**
+- match file abs/rel: **no/no**（本体未保存）
+- match diag abs/rel: **yes/yes**（診断JSONは書けた）
+
+決定的エラー:
+
+```
+Failed to construct 'Headers': String contains non ISO-8859-1 code point.
+```
+
+### 26.2 原因（コード）
+
+SW が Cache 保存時に:
+
+```js
+new Headers({
+  "X-File-Name": blob.name  // ← 日本語を生で入れていた
+})
+```
+
+Fetch / Cache API の `Headers` は **ISO-8859-1（Latin-1）以外の符号点を拒否**する。  
+`Headers` 構築時点で例外 → `cache.put` まで到達せず → `sw-cache-failed`。  
+診断JSONは別経路で書けたため「diagあり・fileなし」になった。
+
+これは「ファイルが届いていない」のではなく **届いたあとメタ付与で自爆**していた。
+
+### 26.3 なぜ今後のPWAでも重要か（学習メモ）
+
+1. **Web Share Target で日本語ファイル名はよく来る**（ScanSnap・Androidの日付＋客先名など）
+2. Cache に残すとき、カスタムヘッダへ **非ASCIIを生書き込みしない**
+3. 安全なパターン:
+   - `encodeURIComponent(fileName)` をヘッダに載せる（ASCIIのみになる）
+   - または **メタデータを別JSON**（`__shared_scan_meta__`）に UTF-8 で保存
+   - ヘッダの表示用は `scan.jpg` のような ASCII フォールバック
+4. バイナリ本体（JPEG）は **ヘッダ問題と切り離して無加工保存**
+5. 失敗時も redirect だけすると「アプリは開くがファイルが無い」に見える → **verify 後に成功扱い**し、診断で stage を残す
+
+### 26.4 v110 修正
+
+版: `20261203-v110-share-fname` / SW `nexus-ledger-v110`
+
+- `X-File-Name` … ASCII フォールバック（`scan.jpg` 等）
+- `X-File-Name-Enc` … `encodeURIComponent(元名)`
+- `__shared_scan_meta__` JSON … **元の日本語ファイル名を保持**（客先ヒント用）
+- JPEG本体は arrayBuffer のまま保存（加工なし）
+- `cache.match` で保存確認してから `cached=true` / `shareOk=1`
+- 画面は meta → Enc の順でファイル名復元し、既存の `customerHintFromScanFileName` へ渡す
+
+### 26.5 再試験ポイント
+
+1. 門番で `v110-share-fname` ＋ SW有効化
+2. 日本語客先名入りJPEGを ScanSnap 共有
+3. 期待: `sw-cached` / match file yes / 読み取り開始トーストに日本語名
+4. 余裕があれば英数字・空白・記号入りファイル名も1枚
+
+### 26.6 Cursor見解
+
+診断の積み上げが効いた好例。v107「一覧に出る」、v108「POSTは来ている」、v109「世代は一致・cache失敗」、v110で **Headers制約** に着地。  
+PWAの共有受け取りでは「multipart成功＝保存成功」ではない。**メタデータ用Headersの文字コード**を設計に含めること。
+
+---

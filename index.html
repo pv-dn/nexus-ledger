@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v109-sw-probe";
+const APP_BUILD = "20261203-v110-share-fname";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
@@ -516,6 +516,40 @@ function sharedScanFileUrl() {
 }
 function sharedScanDiagUrl() {
   return new URL("__shared_scan_diag__", ledgerScopeBase()).href;
+}
+function sharedScanMetaUrl() {
+  return new URL("__shared_scan_meta__", ledgerScopeBase()).href;
+}
+
+/** 共有メタ（元の日本語ファイル名など）。Headers に載せない分をここで復元 */
+async function readShareMetaFromCache() {
+  try {
+    const cache = await caches.open(SHARED_SCAN_CACHE);
+    const candidates = [
+      sharedScanMetaUrl(),
+      new URL("./__shared_scan_meta__", location.href).href,
+      "./__shared_scan_meta__"
+    ];
+    for (const key of candidates) {
+      try {
+        const res = await cache.match(key);
+        if (res) return await res.json();
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
+function fileNameFromShareResponse(res, meta) {
+  if (meta && meta.fileName) return String(meta.fileName);
+  if (!res) return "scan.jpg";
+  const enc = res.headers.get("X-File-Name-Enc");
+  if (enc) {
+    try { return decodeURIComponent(enc); } catch { /* fallthrough */ }
+  }
+  const raw = res.headers.get("X-File-Name");
+  if (raw && raw !== "scan.jpg" && raw !== "scan.bin") return raw;
+  return raw || "scan.jpg";
 }
 
 /**
@@ -623,7 +657,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=109", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=110", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -3474,8 +3508,10 @@ async function inspectSharedScanCache() {
     out.keys = reqs.map(r => r.url);
     out.matchFileAbs = !!(await cache.match(sharedScanFileUrl()));
     out.matchDiagAbs = !!(await cache.match(sharedScanDiagUrl()));
+    out.matchMetaAbs = !!(await cache.match(sharedScanMetaUrl()));
     try { out.matchFileRel = !!(await cache.match("./__shared_scan__")); } catch {}
     try { out.matchDiagRel = !!(await cache.match("./__shared_scan_diag__")); } catch {}
+    try { out.matchMetaRel = !!(await cache.match("./__shared_scan_meta__")); } catch {}
   } catch (e) {
     out.error = String(e && e.message || e);
   }
@@ -3592,6 +3628,7 @@ function buildClientShareProbe(extra) {
     scannerQuery: sp.get("scanner") === "1",
     shareSwQuery: sp.get("sw") || "",
     shareHandledQuery: sp.get("shareHandled") || "",
+    shareOkQuery: sp.get("shareOk") || "",
     pending: hasPendingSharedScan(),
     swControlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
     scopeBase: ledgerScopeBase(),
@@ -3658,9 +3695,12 @@ async function consumeSharedScannerImport() {
       return false;
     }
 
+    // 本体が取れてから受け取り（OCR）へ。メタで日本語ファイル名を復元
+    const meta = await readShareMetaFromCache();
+    probe.shareMeta = meta || null;
     const blob = await res.blob();
-    const fname = res.headers.get("X-File-Name") || "scan.jpg";
-    const ftype = blob.type || res.headers.get("Content-Type") || "application/octet-stream";
+    const fname = fileNameFromShareResponse(res, meta);
+    const ftype = (meta && meta.type) || blob.type || res.headers.get("Content-Type") || "application/octet-stream";
     const fsize = blob.size;
     probe.stage = "page-file-ok";
     probe.file = { name: fname, type: ftype, size: fsize };
@@ -3678,12 +3718,15 @@ async function consumeSharedScannerImport() {
     await startPaperScanFromScannerFile(file);
     try { await cache.delete(sharedScanFileUrl()); } catch {}
     try { await cache.delete("./__shared_scan__"); } catch {}
+    try { await cache.delete(sharedScanMetaUrl()); } catch {}
+    try { await cache.delete("./__shared_scan_meta__"); } catch {}
     clearPendingSharedScan();
     if (fromQuery) {
       sp.delete("share-target");
       sp.delete("scanner");
       sp.delete("sw");
       sp.delete("shareHandled");
+      sp.delete("shareOk");
       const q = sp.toString();
       history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + location.hash);
     }
@@ -3722,6 +3765,7 @@ function renderShareDiagPanel() {
     `shareQuery: ${d.shareQuery ? "yes" : "no"} / pending: ${d.pending ? "yes" : "no"}`,
     `URL.sw (POST処理SW): ${d.shareSwQuery || "(無し＝v109未満のSWがredirectした可能性)"}`,
     `URL.shareHandled: ${d.shareHandledQuery || "(無し)"}`,
+    `URL.shareOk: ${d.shareOkQuery || "(無し)"}`,
     `SW制御下: ${d.swControlled ? "yes" : "no"}`,
     `scope: ${d.scopeBase || ledgerScopeBase()}`,
     `fileUrl: ${d.fileUrl || sharedScanFileUrl()}`,
@@ -3746,6 +3790,8 @@ function renderShareDiagPanel() {
     `keys(${(ci.keys || []).length}): ${(ci.keys || []).join(" | ") || "(空)"}`,
     `match file abs/rel: ${ci.matchFileAbs ? "yes" : "no"} / ${ci.matchFileRel ? "yes" : "no"}`,
     `match diag abs/rel: ${ci.matchDiagAbs ? "yes" : "no"} / ${ci.matchDiagRel ? "yes" : "no"}`,
+    `match meta abs/rel: ${ci.matchMetaAbs ? "yes" : "no"} / ${ci.matchMetaRel ? "yes" : "no"}`,
+    d.shareMeta ? `shareMeta.fileName: ${d.shareMeta.fileName || "-"}` : "",
     ci.error ? `cacheInspect.error: ${ci.error}` : "",
     "--- SW共有POST診断 ---",
     sw ? `sw.stage: ${sw.stage}` : "sw.diag: 無し（POST未処理 or 旧SW or 診断キー不一致）",

@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v109";
+const CACHE_NAME = "nexus-ledger-v110";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -13,13 +13,23 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261203-v109-sw-probe";
+const SW_BUILD = "20261203-v110-share-fname";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;
 }
 function sharedScanDiagUrl() {
   return new URL("__shared_scan_diag__", self.registration.scope).href;
+}
+function sharedScanMetaUrl() {
+  return new URL("__shared_scan_meta__", self.registration.scope).href;
+}
+
+/** Headers は ISO-8859-1 のみ。日本語ファイル名は入れず ASCII 拡張子だけ残す */
+function asciiFallbackFileName(name) {
+  const raw = String(name || "scan.bin");
+  const m = raw.match(/(\.[A-Za-z0-9]{1,8})$/);
+  return "scan" + (m ? m[1].toLowerCase() : ".bin");
 }
 
 function shareProbePayload() {
@@ -31,6 +41,7 @@ function shareProbePayload() {
     scope: self.registration.scope,
     fileUrl: sharedScanFileUrl(),
     diagUrl: sharedScanDiagUrl(),
+    metaUrl: sharedScanMetaUrl(),
     scriptURL: self.location.href
   };
 }
@@ -187,21 +198,44 @@ self.addEventListener("fetch", event => {
           try {
             const blob = collected.chosen.value;
             const buf = await blob.arrayBuffer();
+            // 日本語ファイル名を Headers に生入れすると
+            // "String contains non ISO-8859-1 code point" で Cache 保存ごと失敗する
+            const originalName = (blob instanceof File && blob.name) ? blob.name : "scan.bin";
+            const mime = blob.type || "application/octet-stream";
+            const formKey = String(collected.chosen.key || "file");
             const headers = new Headers({
-              "Content-Type": blob.type || "application/octet-stream",
-              "X-File-Name": (blob instanceof File && blob.name) ? blob.name : "scan.bin",
+              "Content-Type": mime,
+              "X-File-Name": asciiFallbackFileName(originalName),
+              "X-File-Name-Enc": encodeURIComponent(originalName),
               "X-File-Size": String(buf.byteLength),
-              "X-Form-Key": collected.chosen.key,
+              "X-Form-Key": formKey,
               "Cache-Control": "no-store"
             });
             const cache = await caches.open(SHARED_SCAN_CACHE);
+            // JPEG本体は無加工で保存。メタ（元ファイル名）は JSON で別保存
+            const metaBody = JSON.stringify({
+              fileName: originalName,
+              type: mime,
+              size: buf.byteLength,
+              formKey,
+              at: Date.now(),
+              swBuild: SW_BUILD
+            });
+            const metaHeaders = { "Content-Type": "application/json", "Cache-Control": "no-store" };
             await cache.put(sharedScanFileUrl(), new Response(buf, { headers }));
+            await cache.put(sharedScanMetaUrl(), new Response(metaBody, { headers: metaHeaders }));
             try {
               await cache.put("./__shared_scan__", new Response(buf, { headers }));
+              await cache.put("./__shared_scan_meta__", new Response(metaBody, { headers: metaHeaders }));
             } catch {}
+            // 保存できたことだけ確認してから成功扱い（受け取り画面へ）
+            const verify = await cache.match(sharedScanFileUrl());
+            if (!verify) throw new Error("cache put verify failed");
             diag.cached = true;
             diag.stage = "sw-cached";
-            diag.chosen = { ...diag.chosen, size: buf.byteLength };
+            diag.metaSaved = true;
+            diag.originalFileName = originalName;
+            diag.chosen = { ...diag.chosen, name: originalName, size: buf.byteLength };
           } catch (cacheErr) {
             diag.cached = false;
             diag.cacheError = String(cacheErr && cacheErr.message || cacheErr);
@@ -215,8 +249,11 @@ self.addEventListener("fetch", event => {
         diag.stage = "sw-formdata-failed";
         console.warn("[SW] share-target failed", err);
       }
+      // 保存失敗時も診断画面へ。成功時のみ shareOk=1（受け取り＝OCR開始は画面側で cache 確認後）
+      redirectUrl.searchParams.set("shareOk", diag.cached ? "1" : "0");
+      diag.redirectTo = redirectUrl.href;
       await writeShareDiag(diag);
-      return Response.redirect(redirectTo, 303);
+      return Response.redirect(redirectUrl.href, 303);
     })());
     return;
   }
