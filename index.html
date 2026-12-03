@@ -495,11 +495,25 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v102-scanner-align";
+const APP_BUILD = "20261203-v103-ocr-cols";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
+
+/**
+ * 台帳紙OCRの対象列（共通ルール・テンプレート方式でも同じ）
+ * 読む: グループ / 客先名 / 品名 / 点数
+ * 読まない: 洗い / 仕上げ / 包装（OCR切り出しにも含めない）
+ * 点数が空なら隣列の数字で補完しない
+ */
+const LEDGER_OCR_SCOPE = {
+  read: ["group", "customer", "itemName", "tensu"],
+  ignore: ["arai", "shiage", "hoso"],
+  // 点数列内の実切り出し比率（右隣の洗いへ食み出さない）
+  tensuCropInsetL: 0.08,
+  tensuCropWidth: 0.50
+};
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
   if (window._lgReloading) return;
@@ -1673,7 +1687,10 @@ const PHOTO_JPEG_Q = 0.55;
 /** data URL の目安上限（Firestore 1ドキュメント約1MB制限対策。1枚1ドキュメントでも余裕を持つ） */
 const PHOTO_DATAURL_MAX = 220000;
 
-/** ブランク台帳票（台帳票buranku.xlsx）基準の枠。カメラガイド＆OCR切り出しで共用 */
+/**
+ * ブランク台帳票（台帳票buranku.xlsx）基準の枠。カメラガイド＆OCR切り出しで共用。
+ * 列: 品名 | 点数 | 洗い | 仕上げ | 包装 … のうち OCR は品名・点数のみ（LEDGER_OCR_SCOPE）。
+ */
 const PAPER_FORM = {
   aspect: 0.8129, // width / height
   margin: 0.04,   // 映像内の余白
@@ -1687,6 +1704,7 @@ const PAPER_FORM = {
   itemNameW: 0.296,
   tensuX: 0.296,
   tensuW: 0.181
+  // 洗い・仕上げ・包装の座標は定義しない（意図的。OCR対象外）
 };
 function getPaperGuideRect(frameW, frameH) {
   const aspect = PAPER_FORM.aspect;
@@ -2298,7 +2316,10 @@ function scoreItemNameMatch(ocrText, itemName) {
   const seq = bi / b.length;
   return Math.min(100, Math.round(Math.max(lev * 100, lcs * 100, seq * 100)));
 }
-/** 紙レイアウト想定: 品名|点数|洗い|仕上げ|包装。品名を読んでマスタに照合 */
+/**
+ * 品名＋点数のみOCR（洗い・仕上げ・包装は切り出さない・補完しない）。
+ * LEDGER_OCR_SCOPE 共通ルール。
+ */
 async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {}) {
   let Tesseract;
   try {
@@ -2404,13 +2425,13 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
           tessedit_pageseg_mode: "7"
         });
       } catch {}
-      // 点数列のみ。右隣の洗い欄へ食み出さないよう狭く切る（洗い4・仕上げ5を点数にしない）
-      const qx = tensuX + Math.round(tensuW * (scannerMode ? 0.06 : 0.08));
-      const qw = Math.max(22, Math.round(tensuW * (scannerMode ? 0.48 : 0.72)));
+      // 点数列のみ切り出し（洗い・仕上げ・包装は絶対に含めない／空欄を隣列で補完しない）
+      const qx = tensuX + Math.round(tensuW * LEDGER_OCR_SCOPE.tensuCropInsetL);
+      const qw = Math.max(20, Math.round(tensuW * LEDGER_OCR_SCOPE.tensuCropWidth));
       const qtyCell = cropCell(qx, y + padY, qw, hh, 4.5, "qty");
       const qtyRes = await worker.recognize(qtyCell);
       let parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
-      // 空欄ノイズ対策。ただし1桁手書きはセル面積比が小さいので厳しすぎない
+      // 空欄ノイズ対策。インクが薄い＝点数空のまま（隣列の数字は見に行かない）
       if (parsed.qty) {
         const ink = measureBinaryInkRatio(qtyCell);
         const minInk = scannerMode
@@ -3905,7 +3926,7 @@ function renderPaperScanModal() {
   const debugCrops = Array.isArray(meta.debugCrops) ? meta.debugCrops : [];
   const debugCropsHtml = debugCrops.length
     ? `<div style="margin:8px 0 0;padding:8px;border:1px dashed #9fc4de;border-radius:8px;background:#fff">
-        <div style="font-size:11px;font-weight:800;color:#5a7a90;margin-bottom:6px">切り出し確認（品名／点数）※洗い・仕上げは切らない</div>
+        <div style="font-size:11px;font-weight:800;color:#5a7a90;margin-bottom:6px">切り出し確認（品名／点数のみ・洗い仕上げ包装は対象外）</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
           ${debugCrops.map(d => `
             <div style="width:120px">
