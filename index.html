@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v104-scanner-respect";
+const APP_BUILD = "20261203-v105-tensu-grid";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
@@ -510,9 +510,12 @@ const PENDING_SHARE_KEY = "lg_pending_share_scan";
 const LEDGER_OCR_SCOPE = {
   read: ["group", "customer", "itemName", "tensu"],
   ignore: ["arai", "shiage", "hoso"],
-  // 点数列内の実切り出し比率（右隣の洗いへ食み出さない）
-  tensuCropInsetL: 0.08,
-  tensuCropWidth: 0.50
+  // 固定座標フォールバック時: 点数列の内側だけ（左罫線＝1 誤認を避ける）
+  tensuCropInsetL: 0.22,
+  tensuCropWidth: 0.42,
+  // 罫線スナップ時: 左右の縦線から内側へ退避する比率
+  tensuInnerPad: 0.16,
+  nameRightPad: 0.04
 };
 /** 新しい版が来たらバナーを出す（勝手に再読込しない） */
 function markAppUpdateReady() {
@@ -1818,6 +1821,158 @@ function measureBinaryInkRatio(canvas) {
     return 0;
   }
 }
+
+/**
+ * 二値化済みセルが「縦罫線だけ」か判定（数字1との誤認防止）
+ * 暗い画素が細い縦帯に集中し、高さいっぱいに伸びているとき true
+ */
+function looksLikeVerticalRuleOnly(canvas) {
+  try {
+    const ctx = canvas.getContext("2d");
+    const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const colDark = new Float64Array(width);
+    let total = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (data[(y * width + x) * 4] < 48) {
+          colDark[x] += 1;
+          total += 1;
+        }
+      }
+    }
+    if (total < height * 0.35) return false;
+    let peak = 0;
+    let peakX = 0;
+    for (let x = 0; x < width; x++) {
+      if (colDark[x] > peak) {
+        peak = colDark[x];
+        peakX = x;
+      }
+    }
+    let near = 0;
+    for (let x = Math.max(0, peakX - 2); x <= Math.min(width - 1, peakX + 2); x++) near += colDark[x];
+    const concentrated = near / total > 0.58;
+    const tall = peak / height > 0.55;
+    const narrow = width > 8 && (5 / width) < 0.45;
+    return concentrated && tall && narrow;
+  } catch {
+    return false;
+  }
+}
+
+/** 本文帯の縦罫線 xFrac（0..1）を検出 */
+function detectVerticalGridLines(img, y0Frac = 0.12, y1Frac = 0.92) {
+  const maxW = 720;
+  const scale = Math.min(1, maxW / Math.max(img.width, 1));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const ya = Math.max(0, Math.round(h * y0Frac));
+  const yb = Math.min(h, Math.round(h * y1Frac));
+  const colScore = new Float64Array(w);
+  for (let x = 0; x < w; x++) {
+    let dark = 0;
+    for (let y = ya; y < yb; y++) {
+      const i = (y * w + x) * 4;
+      const g = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+      if (g < 145) dark += 1;
+    }
+    colScore[x] = dark / Math.max(1, yb - ya);
+  }
+  const sm = new Float64Array(w);
+  for (let x = 1; x < w - 1; x++) sm[x] = (colScore[x - 1] + colScore[x] + colScore[x + 1]) / 3;
+  const thr = 0.20;
+  const minGap = Math.max(6, Math.round(w * 0.035));
+  const peaks = [];
+  for (let x = 2; x < w - 2; x++) {
+    if (sm[x] < thr || sm[x] < sm[x - 1] || sm[x] < sm[x + 1]) continue;
+    const hit = peaks.find(p => Math.abs(p.x - x) < minGap);
+    if (hit) {
+      if (sm[x] > hit.score) {
+        hit.x = x;
+        hit.score = sm[x];
+      }
+    } else {
+      peaks.push({ x, score: sm[x] });
+    }
+  }
+  peaks.sort((a, b) => a.x - b.x);
+  return peaks.map(p => ({ xFrac: p.x / w, score: p.score }));
+}
+
+/**
+ * スキャナー用: 縦罫線から品名右端・点数右端を決め、セル内側を返す。
+ * 洗い列以降は使わない。失敗時は PAPER_FORM + 内側余白フォールバック。
+ */
+function resolveLedgerNameTensuGeometry(img, w, h) {
+  const lines = detectVerticalGridLines(img, PAPER_FORM.bodyTop, 0.93);
+  const expectL = PAPER_FORM.tensuX;
+  const expectR = PAPER_FORM.tensuX + PAPER_FORM.tensuW;
+  let left = null;
+  let right = null;
+  for (const L of lines) {
+    if (L.xFrac > 0.18 && L.xFrac < 0.42) {
+      if (!left || Math.abs(L.xFrac - expectL) < Math.abs(left.xFrac - expectL) ||
+          (Math.abs(L.xFrac - expectL) < 0.05 && L.score > left.score)) {
+        left = L;
+      }
+    }
+    if (L.xFrac > 0.38 && L.xFrac < 0.62) {
+      if (!right || Math.abs(L.xFrac - expectR) < Math.abs(right.xFrac - expectR) ||
+          (Math.abs(L.xFrac - expectR) < 0.05 && L.score > right.score)) {
+        right = L;
+      }
+    }
+  }
+  // 候補が弱いとき: 0.22〜0.55 の強い線を左・右に割り当て
+  if (!left || !right || right.xFrac <= left.xFrac + 0.06) {
+    const mid = lines.filter(L => L.xFrac > 0.20 && L.xFrac < 0.58);
+    mid.sort((a, b) => b.score - a.score);
+    if (mid.length >= 2) {
+      const pair = [mid[0], mid[1]].sort((a, b) => a.xFrac - b.xFrac);
+      if (pair[1].xFrac - pair[0].xFrac > 0.06) {
+        left = pair[0];
+        right = pair[1];
+      }
+    }
+  }
+  if (left && right && right.xFrac > left.xFrac + 0.06) {
+    const pad = LEDGER_OCR_SCOPE.tensuInnerPad;
+    const colW = right.xFrac - left.xFrac;
+    const tensuX = Math.round(w * (left.xFrac + colW * pad));
+    const tensuW = Math.max(18, Math.round(w * (colW * (1 - 2 * pad))));
+    const nameRight = left.xFrac - LEDGER_OCR_SCOPE.nameRightPad;
+    const nameX = Math.round(w * 0.015);
+    const nameW = Math.max(40, Math.round(w * Math.max(0.12, nameRight) - nameX));
+    return {
+      method: "grid",
+      nameX,
+      nameW,
+      tensuX,
+      tensuW,
+      lineL: Math.round(left.xFrac * 1000) / 1000,
+      lineR: Math.round(right.xFrac * 1000) / 1000,
+      lineCount: lines.length
+    };
+  }
+  const tensuX0 = Math.round(w * PAPER_FORM.tensuX);
+  const tensuW0 = Math.max(28, Math.round(w * PAPER_FORM.tensuW));
+  return {
+    method: "fallback",
+    nameX: Math.round(w * PAPER_FORM.itemNameX),
+    nameW: Math.max(40, Math.round(w * PAPER_FORM.itemNameW * 0.92)),
+    tensuX: tensuX0 + Math.round(tensuW0 * LEDGER_OCR_SCOPE.tensuCropInsetL),
+    tensuW: Math.max(18, Math.round(tensuW0 * LEDGER_OCR_SCOPE.tensuCropWidth)),
+    lineL: null,
+    lineR: null,
+    lineCount: lines.length
+  };
+}
 /**
  * OCR用に長辺を抑える。
  * 客先など軽い用途は 1280、品名・点数は画素を残すため高め（検出用の縮小とは分離）。
@@ -2389,11 +2544,31 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
 
   const bodyTop = Math.round(h * PAPER_FORM.bodyTop);
   const rowH = Math.max(8, h * PAPER_FORM.itemRowH);
-  const nameX = Math.round(w * PAPER_FORM.itemNameX);
-  const nameW = Math.max(40, Math.round(w * PAPER_FORM.itemNameW));
-  const tensuX = Math.round(w * PAPER_FORM.tensuX);
-  const tensuW = Math.max(28, Math.round(w * PAPER_FORM.tensuW));
+  // スキャナー: 縦罫線で品名／点数境界を決め、セル内側だけ切る（左罫線＝数字1 誤認対策）
+  const geo = scannerMode
+    ? resolveLedgerNameTensuGeometry(img, w, h)
+    : {
+        method: "paper_form",
+        nameX: Math.round(w * PAPER_FORM.itemNameX),
+        nameW: Math.max(40, Math.round(w * PAPER_FORM.itemNameW)),
+        tensuX: Math.round(w * PAPER_FORM.tensuX) + Math.round(w * PAPER_FORM.tensuW * LEDGER_OCR_SCOPE.tensuCropInsetL),
+        tensuW: Math.max(20, Math.round(w * PAPER_FORM.tensuW * LEDGER_OCR_SCOPE.tensuCropWidth))
+      };
+  const nameX = geo.nameX;
+  const nameW = geo.nameW;
+  const tensuX = geo.tensuX;
+  const tensuW = geo.tensuW;
   const maxRows = PAPER_FORM.itemRows;
+  imageSizes.geometry = {
+    method: geo.method,
+    nameX,
+    nameW,
+    tensuX,
+    tensuW,
+    lineL: geo.lineL,
+    lineR: geo.lineR,
+    lineCount: geo.lineCount
+  };
 
   /** @param {"name"|"qty"} kind */
   const cropCell = (sx, sy, sw, sh, zoom = 3, kind = "name") => {
@@ -2467,10 +2642,10 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
           tessedit_pageseg_mode: "7"
         });
       } catch {}
-      // 点数列のみ切り出し（洗い・仕上げ・包装は絶対に含めない／空欄を隣列で補完しない）
-      const qx = tensuX + Math.round(tensuW * LEDGER_OCR_SCOPE.tensuCropInsetL);
-      const qw = Math.max(20, Math.round(tensuW * LEDGER_OCR_SCOPE.tensuCropWidth));
-      const qtyCell = cropCell(qx, y + padY, qw, hh, 4.5, "qty");
+      // 点数セル内側のみ（geo で罫線内側済み）。洗い・仕上げ・包装は含めない
+      const qx = tensuX;
+      const qw = Math.max(16, tensuW);
+      const qtyCell = cropCell(qx, y + padY, qw, hh, 5.2, "qty");
       const qtyRes = await worker.recognize(qtyCell);
       let parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
       // 空欄ノイズ対策。インクが薄い＝点数空のまま（隣列の数字は見に行かない）
@@ -2480,6 +2655,10 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
           ? (String(parsed.qty).length <= 1 ? 0.0008 : 0.002)
           : 0.003;
         if (ink < minInk) parsed = { qty: "", raw: parsed.raw };
+        // 縦罫線を「1」と読む典型パターンを捨てる
+        if (parsed.qty === "1" && looksLikeVerticalRuleOnly(qtyCell)) {
+          parsed = { qty: "", raw: parsed.raw || "1" };
+        }
       }
       if (scannerMode && debugCrops.length < 6) {
         try {
@@ -3976,6 +4155,7 @@ function renderPaperScanModal() {
   const sz = meta.imageSizes || {};
   const warpMeta = ps.warpMeta || {};
   const warpOut = meta.warpOut || (warpMeta.outW ? { w: warpMeta.outW, h: warpMeta.outH } : null);
+  const geo = sz.geometry || {};
   const sizeLine = [
     ps.source === "scanner" ? "入力 スキャナー" : "",
     warpMeta.rotation != null ? `回転 ${warpMeta.rotation}°` : "",
@@ -3984,6 +4164,7 @@ function renderPaperScanModal() {
     cap.stillW ? `撮影 ${cap.stillW}×${cap.stillH}${cap.stillSource ? `(${cap.stillSource})` : ""}` : "",
     warpOut && warpOut.w ? `補正 ${warpOut.w}×${warpOut.h}` : "",
     sz.ocrInput ? `OCR入力 ${sz.ocrInput.w}×${sz.ocrInput.h}` : "",
+    geo.method ? `列位置 ${geo.method}${geo.lineL != null ? ` L${geo.lineL}/R${geo.lineR}` : ""}` : "",
     cap.areaHint != null ? `検出占有 ${Math.round(Number(cap.areaHint) * 100)}%` : "",
     cap.fillQuality && cap.fillQuality.maxFeasible != null
       ? `上限 ${Math.round(Number(cap.fillQuality.maxFeasible) * 100)}%／充足 ${Math.round(Number(cap.fillQuality.fillFrac) * 100)}%`

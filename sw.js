@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v104";
+const CACHE_NAME = "nexus-ledger-v105";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
 const SHELL = [
