@@ -1,6 +1,5 @@
-const CACHE_NAME = "nexus-ledger-v107";
+const CACHE_NAME = "nexus-ledger-v108";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
-const SHARED_SCAN_URL = "./__shared_scan__";
 const SHELL = [
   "./index.html",
   "./guide.html",
@@ -13,6 +12,78 @@ const SHELL = [
   "./icons/icon-512.png"
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
+
+const SW_BUILD = "20261203-v108-share-diag";
+
+function sharedScanFileUrl() {
+  return new URL("__shared_scan__", self.registration.scope).href;
+}
+function sharedScanDiagUrl() {
+  return new URL("__shared_scan_diag__", self.registration.scope).href;
+}
+
+async function writeShareDiag(diag) {
+  try {
+    const cache = await caches.open(SHARED_SCAN_CACHE);
+    const body = JSON.stringify({
+      ...diag,
+      swBuild: SW_BUILD,
+      scope: self.registration.scope,
+      fileUrl: sharedScanFileUrl(),
+      diagUrl: sharedScanDiagUrl(),
+      at: Date.now()
+    });
+    await cache.put(
+      sharedScanDiagUrl(),
+      new Response(body, {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
+      })
+    );
+  } catch (err) {
+    console.warn("[SW] share diag write failed", err);
+  }
+}
+
+/**
+ * ScanSnap / Android 共有はフィールド名や空Blobが揺れることがある。
+ * name=file を優先しつつ、FormData内の Blob/File を広く拾う。
+ */
+function collectShareFormInfo(form) {
+  const fields = [];
+  const blobs = [];
+  for (const [key, value] of form.entries()) {
+    if (value instanceof Blob) {
+      const name = value instanceof File ? value.name : "";
+      const info = {
+        key,
+        kind: value instanceof File ? "File" : "Blob",
+        name,
+        type: value.type || "",
+        size: value.size
+      };
+      fields.push(info);
+      blobs.push({ key, value, info });
+    } else {
+      fields.push({
+        key,
+        kind: "string",
+        name: "",
+        type: "text",
+        size: String(value || "").length,
+        preview: String(value || "").slice(0, 80)
+      });
+    }
+  }
+  const preferKeys = ["file", "files", "media", "image", "scan"];
+  let chosen = null;
+  for (const k of preferKeys) {
+    chosen = blobs.find(b => b.key === k && b.value.size > 0) || null;
+    if (chosen) break;
+  }
+  if (!chosen) chosen = blobs.find(b => b.value.size > 0) || null;
+  if (!chosen && blobs.length) chosen = blobs[0];
+  return { fields, chosen };
+}
 
 self.addEventListener("install", event => {
   event.waitUntil(
@@ -55,21 +126,59 @@ self.addEventListener("fetch", event => {
   // Web Share Target: ScanSnap Home などから JPEG/PDF を受け取り、台帳へ渡す
   if (isShareTargetPost(event.request, url)) {
     event.respondWith((async () => {
+      const redirectTo = new URL("./index.html?share-target=1", url).href;
+      const diag = {
+        stage: "sw-post-received",
+        method: event.request.method,
+        requestUrl: url.href,
+        contentType: event.request.headers.get("content-type") || "",
+        redirectTo,
+        formParsed: false,
+        fieldCount: 0,
+        fields: [],
+        chosen: null,
+        cached: false,
+        cacheError: "",
+        formError: ""
+      };
       try {
         const form = await event.request.formData();
-        const entry = form.get("file") || form.get("files") || form.get("media");
-        if (entry && typeof entry === "object" && typeof entry.arrayBuffer === "function") {
-          const cache = await caches.open(SHARED_SCAN_CACHE);
-          const headers = new Headers({
-            "Content-Type": entry.type || "application/octet-stream",
-            "X-File-Name": entry.name || "scan.bin"
-          });
-          await cache.put(SHARED_SCAN_URL, new Response(entry, { headers }));
+        diag.formParsed = true;
+        const collected = collectShareFormInfo(form);
+        diag.fieldCount = collected.fields.length;
+        diag.fields = collected.fields;
+        if (collected.chosen) {
+          diag.chosen = collected.chosen.info;
+          try {
+            const blob = collected.chosen.value;
+            const buf = await blob.arrayBuffer();
+            const headers = new Headers({
+              "Content-Type": blob.type || "application/octet-stream",
+              "X-File-Name": (blob instanceof File && blob.name) ? blob.name : "scan.bin",
+              "X-File-Size": String(buf.byteLength),
+              "X-Form-Key": collected.chosen.key,
+              "Cache-Control": "no-store"
+            });
+            const cache = await caches.open(SHARED_SCAN_CACHE);
+            await cache.put(sharedScanFileUrl(), new Response(buf, { headers }));
+            diag.cached = true;
+            diag.stage = "sw-cached";
+            diag.chosen = { ...diag.chosen, size: buf.byteLength };
+          } catch (cacheErr) {
+            diag.cached = false;
+            diag.cacheError = String(cacheErr && cacheErr.message || cacheErr);
+            diag.stage = "sw-cache-failed";
+          }
+        } else {
+          diag.stage = "sw-no-file-field";
         }
       } catch (err) {
+        diag.formError = String(err && err.message || err);
+        diag.stage = "sw-formdata-failed";
         console.warn("[SW] share-target failed", err);
       }
-      return Response.redirect(new URL("./index.html?share-target=1", url).href, 303);
+      await writeShareDiag(diag);
+      return Response.redirect(redirectTo, 303);
     })());
     return;
   }

@@ -495,11 +495,28 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v107-share-first";
+const APP_BUILD = "20261203-v108-share-diag";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
-const SHARED_SCAN_URL = "./__shared_scan__";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
+const SHARE_DIAG_KEY = "lg_share_diag_last";
+
+/** SW と同じく scope 基準の絶対URL（相対 ./ の解釈ずれ防止） */
+function ledgerScopeBase() {
+  try {
+    const path = location.pathname || "/";
+    if (path.endsWith("/")) return location.origin + path;
+    return location.origin + path.replace(/\/[^/]*$/, "/");
+  } catch {
+    return location.origin + "/";
+  }
+}
+function sharedScanFileUrl() {
+  return new URL("__shared_scan__", ledgerScopeBase()).href;
+}
+function sharedScanDiagUrl() {
+  return new URL("__shared_scan_diag__", ledgerScopeBase()).href;
+}
 
 /**
  * 台帳紙OCRの対象列（共通ルール・テンプレート方式でも同じ）
@@ -606,7 +623,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=100", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=108", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -1682,7 +1699,8 @@ const state = {
   photoView: null, // 拡大表示中の dataUrl
   paperScan: null, // { busy, progress, imageUrl, rows:[{name,qty,raw}] }
   updateReady: false, // 新しい版のSWが待ち → バナー表示
-  scannerShareHelp: false // ScanSnap共有の手順パネル
+  scannerShareHelp: false, // ScanSnap共有の手順パネル
+  shareDiag: null // 共有経路の段階診断（OCRには使わない）
 };
 
 const PHOTO_MEMO_MAX = 3;
@@ -3420,38 +3438,120 @@ function hasPendingSharedScan() {
   }
 }
 
+async function readShareDiagFromCache() {
+  try {
+    const cache = await caches.open(SHARED_SCAN_CACHE);
+    const res = await cache.match(sharedScanDiagUrl());
+    if (!res) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function saveShareDiagLocal(diag) {
+  try { sessionStorage.setItem(SHARE_DIAG_KEY, JSON.stringify(diag)); } catch {}
+}
+
+function loadShareDiagLocal() {
+  try {
+    const raw = sessionStorage.getItem(SHARE_DIAG_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function openShareDiagPanel(diag) {
+  state.shareDiag = diag || loadShareDiagLocal() || { stage: "page-no-diag" };
+  render();
+}
+
+function closeShareDiagPanel() {
+  state.shareDiag = null;
+  render();
+}
+
+function buildClientShareProbe(extra) {
+  const sp = new URLSearchParams(location.search);
+  return {
+    pageBuild: APP_BUILD,
+    href: location.href,
+    pathname: location.pathname,
+    search: location.search,
+    shareQuery: sp.get("share-target") === "1",
+    scannerQuery: sp.get("scanner") === "1",
+    pending: hasPendingSharedScan(),
+    swControlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+    scopeBase: ledgerScopeBase(),
+    fileUrl: sharedScanFileUrl(),
+    diagUrl: sharedScanDiagUrl(),
+    ...(extra || {})
+  };
+}
+
 /**
  * Web Share Target で受けたファイルをOCRへ。
  * 認証や再起動でクエリが落ちても Cache + sessionStorage で保持する。
- * 認証バイパスや外部送信はしない。
+ * 失敗時は段階診断を残す（OCR／カメラは変更しない）。
  */
 async function consumeSharedScannerImport() {
+  const sp = new URLSearchParams(location.search);
+  const fromQuery = sp.get("share-target") === "1" || sp.get("scanner") === "1";
+  const pending = hasPendingSharedScan();
+  if (!fromQuery && !pending) return false;
+
+  const probe = buildClientShareProbe({ stage: "page-consume-start" });
+  let swDiag = null;
   try {
-    const sp = new URLSearchParams(location.search);
-    const fromQuery = sp.get("share-target") === "1" || sp.get("scanner") === "1";
-    const pending = hasPendingSharedScan();
+    swDiag = await readShareDiagFromCache();
+    if (swDiag) probe.swDiag = swDiag;
+  } catch {}
+
+  try {
     const cache = await caches.open(SHARED_SCAN_CACHE);
-    const res = await cache.match(SHARED_SCAN_URL);
+    // 新旧キー両対応（v107相対 → v108絶対）
+    let res = await cache.match(sharedScanFileUrl());
     if (!res) {
-      if (fromQuery || pending) {
-        clearPendingSharedScan();
-        toast("共有ファイルが見つかりませんでした。もう一度共有するか、スキャナーボタンから選んでください", "error");
-      }
+      try { res = await cache.match(new URL("./__shared_scan__", location.href).href); } catch {}
+    }
+    if (!res) {
+      try { res = await cache.match("./__shared_scan__"); } catch {}
+    }
+
+    probe.cacheMatch = !!res;
+    if (!res) {
+      probe.stage = swDiag
+        ? (swDiag.cached ? "page-cache-miss-after-sw-cached" : `page-no-file(${swDiag.stage || "sw"})`)
+        : "page-no-sw-diag";
+      // SW診断が無い＝POSTをSWが処理していない可能性が高い
+      saveShareDiagLocal(probe);
+      clearPendingSharedScan();
+      openShareDiagPanel(probe);
+      toast("共有ファイルが見つかりませんでした（診断を表示）", "error");
       return false;
     }
-    if (!fromQuery && !pending) {
-      // 明示トリガが無いキャッシュは触らない（意図しない起動防止）
-      return false;
-    }
+
     const blob = await res.blob();
     const fname = res.headers.get("X-File-Name") || "scan.jpg";
     const ftype = blob.type || res.headers.get("Content-Type") || "application/octet-stream";
+    const fsize = blob.size;
+    probe.stage = "page-file-ok";
+    probe.file = { name: fname, type: ftype, size: fsize };
+    saveShareDiagLocal(probe);
+
+    if (!fsize) {
+      openShareDiagPanel(probe);
+      toast("共有ファイルのサイズが0でした（診断を表示）", "error");
+      return false;
+    }
+
     rememberPendingSharedScan({ fileName: fname, type: ftype });
-    toast(`共有を受け取りました（${fname}）。読み取りを開始します`);
-    // 正規化成功までは Cache を残す（失敗時に再試行できるように）
+    toast(`共有を受け取りました（${fname} / ${fsize} bytes）。読み取りを開始します`);
     const file = new File([blob], fname, { type: ftype });
     await startPaperScanFromScannerFile(file);
-    await cache.delete(SHARED_SCAN_URL);
+    try { await cache.delete(sharedScanFileUrl()); } catch {}
+    try { await cache.delete("./__shared_scan__"); } catch {}
     clearPendingSharedScan();
     if (fromQuery) {
       sp.delete("share-target");
@@ -3462,9 +3562,62 @@ async function consumeSharedScannerImport() {
     return true;
   } catch (e) {
     console.error(e);
-    toast("共有スキャンの取込に失敗しました。スキャナーボタンから同じファイルを選べます", "error");
+    probe.stage = "page-consume-error";
+    probe.error = String(e && e.message || e);
+    saveShareDiagLocal(probe);
+    openShareDiagPanel(probe);
+    toast("共有スキャンの取込に失敗しました（診断を表示）", "error");
     return false;
   }
+}
+
+function renderShareDiagPanel() {
+  const d = state.shareDiag;
+  if (!d) return "";
+  const sw = d.swDiag || null;
+  const fields = (sw && Array.isArray(sw.fields) ? sw.fields : []).map(f =>
+    `${f.key}: ${f.kind}${f.name ? ` name=${f.name}` : ""} type=${f.type || "-"} size=${f.size}`
+  ).join("\n") || "(なし)";
+  const chosen = sw && sw.chosen
+    ? `${sw.chosen.key || ""} ${sw.chosen.name || ""} ${sw.chosen.type || ""} ${sw.chosen.size != null ? sw.chosen.size + "B" : ""}`
+    : "(なし)";
+  const lines = [
+    `page.stage: ${d.stage || "-"}`,
+    `page.build: ${d.pageBuild || APP_BUILD}`,
+    `URL: ${d.href || location.href}`,
+    `shareQuery: ${d.shareQuery ? "yes" : "no"} / pending: ${d.pending ? "yes" : "no"}`,
+    `SW制御下: ${d.swControlled ? "yes" : "no"}`,
+    `scope: ${d.scopeBase || ledgerScopeBase()}`,
+    `fileUrl: ${d.fileUrl || sharedScanFileUrl()}`,
+    `cacheMatch: ${d.cacheMatch == null ? "-" : d.cacheMatch ? "yes" : "no"}`,
+    d.file ? `page.file: ${d.file.name} ${d.file.type} ${d.file.size}B` : "page.file: (なし)",
+    d.error ? `page.error: ${d.error}` : "",
+    "--- SW診断 ---",
+    sw ? `sw.stage: ${sw.stage}` : "sw.diag: 無し（POSTがSWに届いていない／別版SWの可能性）",
+    sw ? `sw.build: ${sw.swBuild || "-"}` : "",
+    sw ? `sw.request: ${sw.requestUrl || "-"}` : "",
+    sw ? `sw.content-type: ${sw.contentType || "-"}` : "",
+    sw ? `sw.formParsed: ${sw.formParsed ? "yes" : "no"} fields=${sw.fieldCount || 0}` : "",
+    sw ? `sw.chosen: ${chosen}` : "",
+    sw ? `sw.cached: ${sw.cached ? "yes" : "no"} ${sw.cacheError || ""}` : "",
+    sw && sw.formError ? `sw.formError: ${sw.formError}` : "",
+    "--- FormData ---",
+    fields
+  ].filter(Boolean).join("\n");
+
+  return `
+  <div class="paper-scan-overlay" id="share-diag-overlay" style="z-index:12100">
+    <div class="paper-scan-panel" role="dialog" aria-label="共有経路の診断" style="max-width:520px">
+      <h3 style="font-size:17px;margin:0 0 8px">共有経路の診断</h3>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 10px;line-height:1.5">どの段階までファイルが届いたかを表示しています。OCRや業務データは変更していません。</p>
+      <pre style="margin:0 0 12px;padding:10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;max-height:45vh;overflow:auto">${esc(lines)}</pre>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" class="btn btn-primary" id="share-diag-retry-consume" style="min-height:44px;font-weight:900">キャッシュを再取得</button>
+        <button type="button" class="btn btn-ghost" id="share-diag-pick-file" style="min-height:40px;font-weight:800">ファイルから読む（保険）</button>
+        <button type="button" class="btn btn-ghost" id="share-diag-close">閉じる</button>
+      </div>
+    </div>
+  </div>`;
 }
 /** 補正ジョブの世代。キャンセル／タイムアウト後の遅延結果を無視する */
 let _paperWarpJobId = 0;
@@ -4033,6 +4186,7 @@ function renderScannerShareHelp() {
       <div style="display:flex;flex-direction:column;gap:8px">
         <button type="button" class="btn btn-primary" id="share-help-open-scansnap" style="min-height:48px;font-weight:900">① ScanSnap Home を開く</button>
         <button type="button" class="btn btn-ghost" id="share-help-pick-file" style="min-height:44px;font-weight:800">② 代わりにファイルを選ぶ</button>
+        <button type="button" class="btn btn-ghost" id="share-help-open-diag" style="min-height:40px;font-weight:800">共有診断を見る</button>
         <button type="button" class="btn btn-ghost" id="share-help-close">閉じる</button>
       </div>
     </div>
@@ -6484,6 +6638,7 @@ function render() {
     ${state.invoiceMemo ? renderInvoiceMemo(state.invoiceMemo) : ""}
     ${state.paperScan ? renderPaperScanModal() : ""}
     ${state.scannerShareHelp ? renderScannerShareHelp() : ""}
+    ${state.shareDiag ? renderShareDiagPanel() : ""}
     ${state.masterForm ? renderMasterForm() : ""}
     ${state.itemAddOpen ? renderItemAddPanel() : ""}
     ${state.photoView ? renderPhotoView() : ""}`;
@@ -6689,8 +6844,35 @@ function render() {
     if (helpOpenSs) helpOpenSs.onclick = () => { closeScannerShareHelp(); openScanSnapHomeApp(); };
     const helpPick = document.getElementById("share-help-pick-file");
     if (helpPick) helpPick.onclick = () => { closeScannerShareHelp(); pickPaperScanScannerFile(); };
+    const helpDiag = document.getElementById("share-help-open-diag");
+    if (helpDiag) helpDiag.onclick = async () => {
+      closeScannerShareHelp();
+      const swDiag = await readShareDiagFromCache();
+      const probe = buildClientShareProbe({ stage: "manual-diag", swDiag: swDiag || undefined, cacheMatch: null });
+      try {
+        const cache = await caches.open(SHARED_SCAN_CACHE);
+        probe.cacheMatch = !!(await cache.match(sharedScanFileUrl()));
+      } catch {}
+      if (swDiag) probe.swDiag = swDiag;
+      saveShareDiagLocal(probe);
+      openShareDiagPanel(probe);
+    };
     const helpOverlay = document.getElementById("scanner-share-help-overlay");
     if (helpOverlay) helpOverlay.onclick = e => { if (e.target === helpOverlay) closeScannerShareHelp(); };
+  }
+  if (state.shareDiag) {
+    const closeDiag = document.getElementById("share-diag-close");
+    if (closeDiag) closeDiag.onclick = () => closeShareDiagPanel();
+    const retry = document.getElementById("share-diag-retry-consume");
+    if (retry) retry.onclick = async () => {
+      closeShareDiagPanel();
+      rememberPendingSharedScan({ fileName: "", type: "retry" });
+      await consumeSharedScannerImport();
+    };
+    const pick = document.getElementById("share-diag-pick-file");
+    if (pick) pick.onclick = () => { closeShareDiagPanel(); pickPaperScanScannerFile(); };
+    const overlay = document.getElementById("share-diag-overlay");
+    if (overlay) overlay.onclick = e => { if (e.target === overlay) closeShareDiagPanel(); };
   }
   if (state.paperScan) {
     const cancel = document.getElementById("paper-scan-cancel");

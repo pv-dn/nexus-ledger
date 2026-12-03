@@ -939,3 +939,76 @@ v101（passthrough）では同一スキャンで客先成功。v102/v103 の「�
 5. 出なければ③ファイルから読む（保険）で同じJPEGを確認（digitEngine=eng の生値）
 
 ---
+
+## 24. v107 共有試験：登録成功・ファイル未着／v108 診断
+
+日付: 2026-12-03  
+対象: 入出荷台帳（門番 `/ledger/`）※共有経路のみ。OCR・カメラ・業務処理は変更なし
+
+### 24.1 実機結果
+
+- PWA再インストール後、ScanSnap Home の共有先に **「入出荷台帳」が表示**（manifest 登録は成功）
+- 共有先を選ぶと **「共有ファイルが見つかりませんでした」**
+- → アプリアイコンとしての Share Target 登録と、POST ファイル受け渡しは別問題
+
+### 24.2 経路の整理（決めつけず段階で見る）
+
+```
+ScanSnap → POST multipart → (A) SW fetch? → (B) FormDataにFile? → (C) Cache put?
+    → 303 index.html?share-target=1 → (D) 画面が Cache match? → OCRへ
+```
+
+現行コードの事実:
+
+1. **manifest**  
+   `action: ./share-target` / `POST` / `multipart/form-data` / files.name=`file`  
+   受信SWも `file|files|media` を見ていた（狭い）。
+
+2. **「ファイルが見つからない」トーストの条件**  
+   `?share-target=1` または pending あり、かつ Cache に本体が無い。  
+   `?share-target=1` を付けるのは **SWの redirect だけ**。  
+   → 今回の症状は「**(A) SWは動いて redirect した可能性が高いが、(C) キャッシュにファイルが無い**」と読むのが自然。
+
+3. **門番**  
+   `/ledger/` に Access 認証は無い。`WIFI_IP_LOCK=false`。  
+   POSTをSWが握れば門番は見ない。  
+   SWが握れずエッジに落ちた場合は `share-target=1` が付かない想定 → 今回のトーストとは別パターン。  
+   （診断で `sw.diag: 無し` ならこちらを疑う）
+
+4. **タイミング**  
+   起動時に pending を覚え、認証後に consume。Cache は残る想定で、認証待ちだけでは消えない。  
+   ただし **ファイル未キャッシュのまま redirect** する実装だったため、認証より前にすでに空。
+
+5. **有力候補（仮説・未確定）**  
+   - FormData のフィールド名／空 Blob で `file` が拾えず、それでも redirect していた  
+   - `cache.put` 時の File 直接保存や相対URLキーのずれ  
+   - （低）巨大ファイルで put 失敗→ catch して redirect のみ
+
+### 24.3 v108（共有診断＋受け取り堅牢化のみ）
+
+版: `20261203-v108-share-diag` / SW `nexus-ledger-v108`
+
+- SW: POST受信時に **必ず診断JSON**（`__shared_scan_diag__`）を書く  
+  stage / FormDataキー一覧 / MIME / 名 / size / cached / error / scope
+- SW: FormData内の Blob を広く拾い、`arrayBuffer` 化してから Cache 保存  
+- 画面: 失敗時に **共有経路の診断パネル**（段階・SW有無・cacheMatch）  
+- Cache キーを **scope 絶対URL** に統一（旧相対キーも match フォールバック）
+- OCR・カメラ・点数処理には手を入れない
+
+### 24.4 再試験で読むポイント
+
+| 診断 | 意味 |
+|------|------|
+| `sw.diag: 無し` | POSTがSWに未到達（更新前SW／スコープ外／エッジ直） |
+| `sw.stage=sw-no-file-field` | 共有UIは来たが multipart にファイル無し |
+| `sw.stage=sw-cache-failed` | 受信したが Cache 保存失敗（size・errorを見る） |
+| `sw.cached=yes` なのに `cacheMatch=no` | キー不一致・別scope |
+| `page.file size>0` | 受け渡し成功 → 以降は既存スキャナー処理 |
+
+### 24.5 Cursor見解
+
+Share Target「一覧に出る」＝manifest成功。今回の失敗はその先の **POSTボディ保存**。  
+実装上、ファイル無しでも `share-target=1` に飛ばしていたのが、空トーストを出していた直接原因の形。  
+門番認証でボディ消失、より先に **SW内の FormData／Cache** を疑うのが筋。v108の診断で段階を切ってから次を決める。
+
+---
