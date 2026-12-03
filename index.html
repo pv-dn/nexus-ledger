@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261202-v101-scanner-ingest";
+const APP_BUILD = "20261203-v102-scanner-align";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
@@ -2079,6 +2079,61 @@ function findPaperContentBounds(img) {
     h: Math.max(40, Math.round((y1 - y0) * img.height))
   };
 }
+
+/**
+ * ScanSnap等のフルページ画像を PAPER_FORM 座標に合わせて正規化する。
+ * - 帳票が横向きJPEGでも縦長に回す
+ * - 余白を content bounds で落としてから aspect にフィット
+ * （カメラ用ガイド枠クロップは使わない）
+ */
+async function prepareScannerImageForOcr(dataUrl) {
+  const targetAspect = PAPER_FORM.aspect;
+  let best = null;
+  for (const rot of [0, 90, 180, 270]) {
+    const url = rot ? await rotateDataUrl(dataUrl, rot) : dataUrl;
+    const img = await loadImageFromUrl(url);
+    const bounds = findPaperContentBounds(img);
+    const asp = bounds.w / Math.max(bounds.h, 1);
+    const aspectErr = Math.abs(asp - targetAspect) / Math.max(targetAspect, 1e-6);
+    // 帳票は縦長（h>=w）を優先
+    const orientPenalty = bounds.h + 1 >= bounds.w ? 0 : 0.55;
+    const score = aspectErr + orientPenalty;
+    if (!best || score < best.score) {
+      best = { rot, url, img, bounds, aspectErr, score, asp };
+    }
+  }
+  const { img, bounds, rot, aspectErr, asp } = best;
+  const outH = Math.min(SCANNER_OCR_MAX_EDGE, Math.max(bounds.h, 900));
+  const outW = Math.max(1, Math.round(outH * targetAspect));
+  const c = document.createElement("canvas");
+  c.width = outW;
+  c.height = outH;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, outW, outH);
+  // 余白除去後の帳票を PAPER_FORM 縦横比へフィット（わずかな伸縮は許容）
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(
+    img,
+    bounds.x, bounds.y, bounds.w, bounds.h,
+    0, 0, outW, outH
+  );
+  return {
+    dataUrl: c.toDataURL("image/jpeg", 0.92),
+    meta: {
+      method: "scanner_align",
+      source: "scanner",
+      rotation: rot,
+      aspectErr: Math.round(aspectErr * 1000) / 1000,
+      contentAspect: Math.round(asp * 1000) / 1000,
+      bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
+      outW,
+      outH,
+      srcW: img.width,
+      srcH: img.height
+    }
+  };
+}
 /**
  * 紙書式（確定）:
  * 1行目左＝グループ（例: Ｂ火25）／1行目右＝客先名（例: 九州熱中屋　大森LIVE2号店）
@@ -2330,6 +2385,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
   }
 
   const paperRows = [];
+  const debugCrops = [];
   let emptyStreak = 0;
   try {
     for (let i = 0; i < maxRows; i++) {
@@ -2348,21 +2404,37 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
           tessedit_pageseg_mode: "7"
         });
       } catch {}
-      // 点数列のみ。スキャナー時は右隣の洗い欄へ食み出さないよう狭く切る
-      const qx = tensuX + Math.round(tensuW * (scannerMode ? 0.05 : 0.08));
-      const qw = Math.max(24, Math.round(tensuW * (scannerMode ? 0.52 : 0.72)));
+      // 点数列のみ。右隣の洗い欄へ食み出さないよう狭く切る（洗い4・仕上げ5を点数にしない）
+      const qx = tensuX + Math.round(tensuW * (scannerMode ? 0.06 : 0.08));
+      const qw = Math.max(22, Math.round(tensuW * (scannerMode ? 0.48 : 0.72)));
       const qtyCell = cropCell(qx, y + padY, qw, hh, 4.5, "qty");
       const qtyRes = await worker.recognize(qtyCell);
       let parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
-      // 空欄を罫線ノイズで数字化しない（インクがほぼ無いセルは空のまま）
+      // 空欄ノイズ対策。ただし1桁手書きはセル面積比が小さいので厳しすぎない
       if (parsed.qty) {
         const ink = measureBinaryInkRatio(qtyCell);
-        const minInk = scannerMode ? 0.0045 : 0.003;
+        const minInk = scannerMode
+          ? (String(parsed.qty).length <= 1 ? 0.0008 : 0.002)
+          : 0.003;
         if (ink < minInk) parsed = { qty: "", raw: parsed.raw };
+      }
+      if (scannerMode && debugCrops.length < 6) {
+        try {
+          debugCrops.push({
+            row: i,
+            paperName,
+            qty: parsed.qty || "",
+            nameUrl: nameCell.toDataURL("image/jpeg", 0.7),
+            qtyUrl: qtyCell.toDataURL("image/jpeg", 0.7)
+          });
+        } catch {}
       }
       if (!paperName && !parsed.qty) {
         emptyStreak += 1;
-        if (emptyStreak >= 2 && i >= 3) break;
+        // スキャナーは途中空行があり得るので、早めに打ち切らない
+        const stopAfter = scannerMode ? 5 : 2;
+        const minRow = scannerMode ? 8 : 3;
+        if (emptyStreak >= stopAfter && i >= minRow) break;
         continue;
       }
       emptyStreak = 0;
@@ -2437,6 +2509,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
       paperRowCount: paperRows.length,
       paperQtyHits: paperRows.filter(r => r.qty).length,
       imageSizes,
+      debugCrops: scannerMode ? debugCrops : [],
       unmatchedPaper: unmatchedPaper.map(r => ({ paperName: r.paperName, qty: r.qty, raw: r.raw, row: r.row })),
       paperRows: paperRows.map(r => ({
         row: r.row,
@@ -2960,16 +3033,21 @@ async function normalizeScannerFileToDataUrl(file) {
  */
 async function startPaperScanFromScannerFile(file) {
   if (!file) return;
-  toast("スキャナー画像を準備中…");
+  toast("スキャナー画像を位置合わせ中…");
   try {
-    const dataUrl = await normalizeScannerFileToDataUrl(file);
+    const rawUrl = await normalizeScannerFileToDataUrl(file);
+    const prepared = await prepareScannerImageForOcr(rawUrl);
     const fileNameHint = customerHintFromScanFileName(file.name);
     stopPaperScanCamera();
-    await startPaperScanFromDataUrl(dataUrl, {
+    await startPaperScanFromDataUrl(prepared.dataUrl, {
       aligned: true,
       source: "scanner",
       fileNameHint,
-      warpMeta: { method: "scanner_passthrough", source: "scanner", fileName: file.name || "" }
+      warpMeta: {
+        ...(prepared.meta || {}),
+        fileName: file.name || "",
+        rawPassThrough: false
+      }
     });
   } catch (e) {
     console.error(e);
@@ -3511,6 +3589,7 @@ function applyPaperScanToItems() {
   if (!state.paperScan || !Array.isArray(state.paperScan.rows)) return;
   const byName = Object.fromEntries(state.paperScan.rows.map(r => [r.name, r]));
   let filled = 0;
+  const fromScanner = state.paperScan.source === "scanner";
   state.items = state.items.map(it => {
     const hit = byName[it.name];
     if (!hit) return it;
@@ -3523,7 +3602,39 @@ function applyPaperScanToItems() {
   state.focus = null;
   state.buffer = "";
   render();
-  toast(filled ? `点数を ${filled} 件入れました。確認して保存してください` : "読み取れた点数がありません");
+  toast(filled
+    ? `点数を ${filled} 件入れました。確認して保存してください${fromScanner ? "（続けて次のスキャナー画像を選べます）" : ""}`
+    : "読み取れた点数がありません");
+  // 現場の連続処理: 反映後すぐ次のJPEGを選べるようにする（自動保存はしない）
+  if (fromScanner) {
+    setTimeout(() => {
+      try { pickPaperScanScannerFile(); } catch {}
+    }, 450);
+  }
+}
+
+function openScanSnapHomeApp() {
+  // Android で ScanSnap Home を起動できれば操作が1つ減る（失敗しても害はない）
+  const intents = [
+    "intent://#Intent;package=com.ricoh.pfu.scansnaphome;end",
+    "intent://scan/#Intent;scheme=scansnap;package=com.ricoh.pfu.scansnaphome;end"
+  ];
+  let opened = false;
+  for (const href of intents) {
+    try {
+      const a = document.createElement("a");
+      a.href = href;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      opened = true;
+      break;
+    } catch {}
+  }
+  toast(opened
+    ? "ScanSnap Home を開きました。スキャン後は共有または「スキャナー画像から読む」で取り込んでください"
+    : "ScanSnap Home を自動で開けませんでした。ホーム画面から開いてください", opened ? undefined : "error");
 }
 
 /**
@@ -3776,8 +3887,12 @@ function renderPaperScanModal() {
   const rawSummary = `OCR生: ${paperRaw.length} 行 ／ 点数あり ${paperQtyHits} 件（マスタ不一致とは別）`;
   const cap = ps.captureMeta || meta.captureMeta || {};
   const sz = meta.imageSizes || {};
-  const warpOut = meta.warpOut || (ps.warpMeta ? { w: ps.warpMeta.outW, h: ps.warpMeta.outH } : null);
+  const warpMeta = ps.warpMeta || {};
+  const warpOut = meta.warpOut || (warpMeta.outW ? { w: warpMeta.outW, h: warpMeta.outH } : null);
   const sizeLine = [
+    ps.source === "scanner" ? "入力 スキャナー" : "",
+    warpMeta.rotation != null ? `回転 ${warpMeta.rotation}°` : "",
+    warpMeta.bounds ? `余白除去 ${warpMeta.bounds.w}×${warpMeta.bounds.h}` : "",
     cap.videoW ? `ライブ ${cap.videoW}×${cap.videoH}` : "",
     cap.stillW ? `撮影 ${cap.stillW}×${cap.stillH}${cap.stillSource ? `(${cap.stillSource})` : ""}` : "",
     warpOut && warpOut.w ? `補正 ${warpOut.w}×${warpOut.h}` : "",
@@ -3787,6 +3902,22 @@ function renderPaperScanModal() {
       ? `上限 ${Math.round(Number(cap.fillQuality.maxFeasible) * 100)}%／充足 ${Math.round(Number(cap.fillQuality.fillFrac) * 100)}%`
       : ""
   ].filter(Boolean).join(" ／ ");
+  const debugCrops = Array.isArray(meta.debugCrops) ? meta.debugCrops : [];
+  const debugCropsHtml = debugCrops.length
+    ? `<div style="margin:8px 0 0;padding:8px;border:1px dashed #9fc4de;border-radius:8px;background:#fff">
+        <div style="font-size:11px;font-weight:800;color:#5a7a90;margin-bottom:6px">切り出し確認（品名／点数）※洗い・仕上げは切らない</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          ${debugCrops.map(d => `
+            <div style="width:120px">
+              <div style="font-size:10px;color:#888;margin-bottom:2px">行${esc((d.row || 0) + 1)} ${esc(d.paperName || "")} / ${esc(d.qty || "空")}</div>
+              <div style="display:flex;gap:4px">
+                <img src="${d.nameUrl}" alt="name" style="width:70px;height:36px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
+                <img src="${d.qtyUrl}" alt="qty" style="width:40px;height:36px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>`
+    : "";
   return `
     <div class="paper-scan-overlay" id="paper-scan-overlay">
       <div class="paper-scan-panel" role="dialog" aria-label="紙台帳の点数読み取り">
@@ -3799,6 +3930,7 @@ function renderPaperScanModal() {
           <div style="font-size:13px;font-weight:800;color:#1565c0;margin-bottom:4px">① 紙から読んだ内容（照合前）</div>
           <div style="font-size:11px;color:#5a7a90;margin-bottom:8px;line-height:1.45">${esc(rawSummary)}。ここが空ならOCR側、ここは数字ありで下のマスタ欄が空なら照合の問題です。</div>
           <div class="paper-scan-rows" style="max-height:28vh">${rawRowsHtml}</div>
+          ${debugCropsHtml}
         </div>
         <div class="paper-scan-grid">
           <div>
@@ -5908,7 +6040,8 @@ function render() {
           ${state.tab === 0 ? `
           <div style="flex-shrink:0;margin-bottom:8px">
             <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
-            <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="ScanSnapなどで撮ったJPEG/PDFを、カメラ用の枠切り抜きなしで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>🖨️ スキャナー画像から読む<small>JPEG推奨・ガイド枠なし・既存OCRへ</small></button>
+            <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="ScanSnapなどで撮ったJPEG/PDFを、カメラ用の枠切り抜きなしで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>🖨️ スキャナー画像から読む<small>JPEG推奨・位置合わせあり・既存OCRへ</small></button>
+            <button type="button" class="btn btn-ghost" id="btn-open-scansnap" style="width:100%;margin-top:6px;min-height:40px;font-weight:700">ScanSnap Home を開く</button>
             <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
             <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
           </div>` : ""}
@@ -6135,6 +6268,8 @@ function render() {
       paperScanScannerInput.value = "";
     };
   }
+  const openScanSnapBtn = document.getElementById("btn-open-scansnap");
+  if (openScanSnapBtn) openScanSnapBtn.onclick = () => openScanSnapHomeApp();
   if (state.paperScan) {
     const cancel = document.getElementById("paper-scan-cancel");
     if (cancel) cancel.onclick = () => closePaperScan();
@@ -6533,6 +6668,22 @@ window.bootApp = async function() {
   registerServiceWorkerLater();
   // ScanSnap Home などからの共有取込（ログイン後）
   try { await consumeSharedScannerImport(); } catch {}
+  // Files などからの「アプリで開く」(file_handlers)
+  try {
+    if ("launchQueue" in window && window.launchQueue && typeof window.launchQueue.setConsumer === "function") {
+      window.launchQueue.setConsumer(async launchParams => {
+        const handles = (launchParams && launchParams.files) || [];
+        if (!handles.length) return;
+        try {
+          const file = await handles[0].getFile();
+          await startPaperScanFromScannerFile(file);
+        } catch (e) {
+          console.error(e);
+          toast("ファイルを開けませんでした。スキャナー画像から選んでください", "error");
+        }
+      });
+    }
+  } catch {}
 };
 
 async function startApp() {
