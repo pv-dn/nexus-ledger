@@ -3536,6 +3536,7 @@ async function activateWaitingServiceWorker() {
   try {
     const reg = await navigator.serviceWorker.getRegistration();
     if (reg && reg.waiting) {
+      window._lgReloading = true; // 業務データは触らず、controllerchangeで再読込
       reg.waiting.postMessage({ type: "SKIP_WAITING" });
       toast("新しいSWへ切替中…（業務データは消しません）");
       return true;
@@ -3543,6 +3544,7 @@ async function activateWaitingServiceWorker() {
     if (reg) {
       try { await reg.update(); } catch {}
       if (reg.waiting) {
+        window._lgReloading = true;
         reg.waiting.postMessage({ type: "SKIP_WAITING" });
         toast("新しいSWへ切替中…（業務データは消しません）");
         return true;
