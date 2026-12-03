@@ -1012,3 +1012,59 @@ Share Target「一覧に出る」＝manifest成功。今回の失敗はその先
 門番認証でボディ消失、より先に **SW内の FormData／Cache** を疑うのが筋。v108の診断で段階を切ってから次を決める。
 
 ---
+
+## 25. v108 診断結果：page-no-sw-diag／v109 SWプローブ
+
+日付: 2026-12-03  
+対象: 共有経路のみ（OCR・カメラ・業務データ削除なし）
+
+### 25.1 実機診断（要約）
+
+```
+page.stage: page-no-sw-diag
+page.build: 20261203-v108-share-diag
+shareQuery: yes / pending: yes
+SW制御下: yes
+scope: https://nexus-apps.nexus-office.workers.dev/ledger/
+cacheMatch: no
+sw.diag: 無し
+```
+
+解釈（仮説を並列に持つ）:
+
+1. **HTMLはv108だが、共有POSTを処理したSWは診断を書いていない**  
+   - `share-target=1` は現行コードでは SW redirect だけが付ける  
+   - v108未満のSWは redirect するが `__shared_scan_diag__` を書かない → 今回の形に一致しやすい  
+2. **v108 SWが処理したが診断Cacheの保存／取得キー不一致**（可能性は残す）  
+3. **POSTがSW以外経由**で `share-target=1` が付いた、は現行門番実装では説明しにくい  
+
+決めつけず、**稼働SWの版・active/waiting・POST処理SWの識別子・Cacheキー一覧**を次で可視化する。
+
+### 25.2 v109（SWプローブ）
+
+版: `20261203-v109-sw-probe` / SW `nexus-ledger-v109`
+
+- redirect に `sw=<SW_BUILD>&shareHandled=1` を付与 → **どのSWがPOSTを処理したかURLで判明**
+- `SHARE_PROBE` メッセージで controller/active の `swBuild` / cacheName / fileUrl / diagUrl を取得
+- 診断パネルに active／waiting／installing／controller の scriptURL・state
+- 共有Cacheの **keys一覧** と abs/rel の match（削除しない）
+- 「待機中SWを有効化」は skipWaiting＋再読込のみ。Firestore等の業務データは触らない  
+  （シェル用 Cache 名の入れ替えのみ。`SHARED_SCAN` は残す）
+
+### 25.3 再試験の読み方
+
+| 項目 | 読み |
+|------|------|
+| `URL.sw` 無し + `sw.diag` 無し | 旧SWが redirect（有力） |
+| `URL.sw=v109-…` なのに diag 無し | 診断書き込み／キー取得の問題 |
+| `ping.swBuild` と `page.build` の差 | 画面と制御SWの世代ずれ |
+| `waiting` あり | 新SW未適用 → 有効化ボタン |
+| `keys` 空 | POST側でCache未保存 |
+| `keys` あり・match no | 保存先と取得先の不一致 |
+
+### 25.4 Cursor見解
+
+v108結果は「Share Target登録成功」と「ファイル受け渡し成功」の間の断絶を示し、特に **制御SWの世代ずれ** と整合する。  
+画面の APP_BUILD だけ見ても POST 処理SWは分からない。v109の `URL.sw` と `ping.swBuild` でそれを分離する。業務データ消去は不要・禁止。
+
+---

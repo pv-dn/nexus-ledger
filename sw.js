@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v108";
+const CACHE_NAME = "nexus-ledger-v109";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -13,7 +13,7 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261203-v108-share-diag";
+const SW_BUILD = "20261203-v109-sw-probe";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;
@@ -22,26 +22,42 @@ function sharedScanDiagUrl() {
   return new URL("__shared_scan_diag__", self.registration.scope).href;
 }
 
+function shareProbePayload() {
+  return {
+    type: "SHARE_PROBE_RESULT",
+    swBuild: SW_BUILD,
+    cacheName: CACHE_NAME,
+    sharedCache: SHARED_SCAN_CACHE,
+    scope: self.registration.scope,
+    fileUrl: sharedScanFileUrl(),
+    diagUrl: sharedScanDiagUrl(),
+    scriptURL: self.location.href
+  };
+}
+
 async function writeShareDiag(diag) {
+  const bodyObj = {
+    ...diag,
+    swBuild: SW_BUILD,
+    scope: self.registration.scope,
+    fileUrl: sharedScanFileUrl(),
+    diagUrl: sharedScanDiagUrl(),
+    at: Date.now()
+  };
+  const body = JSON.stringify(bodyObj);
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
   try {
     const cache = await caches.open(SHARED_SCAN_CACHE);
-    const body = JSON.stringify({
-      ...diag,
-      swBuild: SW_BUILD,
-      scope: self.registration.scope,
-      fileUrl: sharedScanFileUrl(),
-      diagUrl: sharedScanDiagUrl(),
-      at: Date.now()
-    });
-    await cache.put(
-      sharedScanDiagUrl(),
-      new Response(body, {
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
-      })
-    );
+    // 絶対URLと相対キーの両方に書く（取得側の解釈ずれ対策）
+    await cache.put(sharedScanDiagUrl(), new Response(body, { headers }));
+    try {
+      await cache.put("./__shared_scan_diag__", new Response(body, { headers }));
+    } catch {}
   } catch (err) {
     console.warn("[SW] share diag write failed", err);
+    bodyObj.diagWriteError = String(err && err.message || err);
   }
+  return bodyObj;
 }
 
 /**
@@ -94,15 +110,29 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
+  // シェル用 Cache だけ入れ替え。SHARED_SCAN と業務データ（Firestore等）は消さない
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME && key !== SHARED_SCAN_CACHE).map(key => caches.delete(key))))
+      .then(keys => Promise.all(
+        keys
+          .filter(key => key !== CACHE_NAME && key !== SHARED_SCAN_CACHE)
+          .map(key => caches.delete(key))
+      ))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("message", event => {
-  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+  const data = event.data || {};
+  if (data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+    return;
+  }
+  if (data.type === "SHARE_PROBE") {
+    const port = event.ports && event.ports[0];
+    if (port) port.postMessage(shareProbePayload());
+    return;
+  }
 });
 
 function isNavigation(request) {
@@ -126,7 +156,12 @@ self.addEventListener("fetch", event => {
   // Web Share Target: ScanSnap Home などから JPEG/PDF を受け取り、台帳へ渡す
   if (isShareTargetPost(event.request, url)) {
     event.respondWith((async () => {
-      const redirectTo = new URL("./index.html?share-target=1", url).href;
+      // redirect のクエリで「どのSWがPOSTを処理したか」を画面が即判定できる
+      const redirectUrl = new URL("./index.html", url);
+      redirectUrl.searchParams.set("share-target", "1");
+      redirectUrl.searchParams.set("sw", SW_BUILD);
+      redirectUrl.searchParams.set("shareHandled", "1");
+      const redirectTo = redirectUrl.href;
       const diag = {
         stage: "sw-post-received",
         method: event.request.method,
@@ -161,6 +196,9 @@ self.addEventListener("fetch", event => {
             });
             const cache = await caches.open(SHARED_SCAN_CACHE);
             await cache.put(sharedScanFileUrl(), new Response(buf, { headers }));
+            try {
+              await cache.put("./__shared_scan__", new Response(buf, { headers }));
+            } catch {}
             diag.cached = true;
             diag.stage = "sw-cached";
             diag.chosen = { ...diag.chosen, size: buf.byteLength };
@@ -204,7 +242,6 @@ self.addEventListener("fetch", event => {
   }
 
   // Firebase の部品（gstatic）はオフラインでも読めるようキャッシュ優先で保存
-  // （無いとネットが切れた状態で開き直すと、画面の読み込みが止まるため）
   if (isFirebaseCdn) {
     event.respondWith(
       caches.match(event.request).then(hit => hit || fetch(event.request).then(response => {

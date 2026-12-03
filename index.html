@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v108-share-diag";
+const APP_BUILD = "20261203-v109-sw-probe";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
@@ -623,7 +623,7 @@ function registerServiceWorkerLater() {
   };
   const run = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js?v=108", { updateViaCache: "none" });
+      const reg = await navigator.serviceWorker.register("./sw.js?v=109", { updateViaCache: "none" });
       watchReg(reg);
       try { await reg.update(); } catch {}
       if (reg.waiting && navigator.serviceWorker.controller) markAppUpdateReady();
@@ -3441,11 +3441,118 @@ function hasPendingSharedScan() {
 async function readShareDiagFromCache() {
   try {
     const cache = await caches.open(SHARED_SCAN_CACHE);
-    const res = await cache.match(sharedScanDiagUrl());
-    if (!res) return null;
-    return await res.json();
+    const candidates = [
+      sharedScanDiagUrl(),
+      new URL("./__shared_scan_diag__", location.href).href,
+      "./__shared_scan_diag__"
+    ];
+    for (const key of candidates) {
+      try {
+        const res = await cache.match(key);
+        if (res) return await res.json();
+      } catch {}
+    }
+    return null;
   } catch {
     return null;
+  }
+}
+
+/** 共有Cacheの中身一覧（削除しない・業務データ非対象） */
+async function inspectSharedScanCache() {
+  const out = {
+    cacheName: SHARED_SCAN_CACHE,
+    keys: [],
+    matchFileAbs: false,
+    matchFileRel: false,
+    matchDiagAbs: false,
+    matchDiagRel: false
+  };
+  try {
+    const cache = await caches.open(SHARED_SCAN_CACHE);
+    const reqs = await cache.keys();
+    out.keys = reqs.map(r => r.url);
+    out.matchFileAbs = !!(await cache.match(sharedScanFileUrl()));
+    out.matchDiagAbs = !!(await cache.match(sharedScanDiagUrl()));
+    try { out.matchFileRel = !!(await cache.match("./__shared_scan__")); } catch {}
+    try { out.matchDiagRel = !!(await cache.match("./__shared_scan_diag__")); } catch {}
+  } catch (e) {
+    out.error = String(e && e.message || e);
+  }
+  return out;
+}
+
+/** active / waiting / installing と ping（SW_BUILD） */
+async function probeServiceWorkerState() {
+  const info = {
+    controller: null,
+    active: null,
+    waiting: null,
+    installing: null,
+    ping: null,
+    registrations: 0
+  };
+  if (!("serviceWorker" in navigator)) {
+    info.ping = { error: "no-serviceWorker" };
+    return info;
+  }
+  try {
+    const regs = await navigator.serviceWorker.getRegistrations();
+    info.registrations = regs.length;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const summarize = sw => sw ? { scriptURL: sw.scriptURL, state: sw.state } : null;
+    info.controller = summarize(navigator.serviceWorker.controller);
+    info.active = summarize(reg && reg.active);
+    info.waiting = summarize(reg && reg.waiting);
+    info.installing = summarize(reg && reg.installing);
+
+    const target = navigator.serviceWorker.controller || (reg && reg.active);
+    if (!target) {
+      info.ping = { error: "no-controller-or-active" };
+      return info;
+    }
+    info.ping = await new Promise(resolve => {
+      const ch = new MessageChannel();
+      const timer = setTimeout(() => resolve({ error: "ping-timeout", hint: "旧SWはSHARE_PROBE非対応の可能性" }), 2500);
+      ch.port1.onmessage = ev => {
+        clearTimeout(timer);
+        resolve(ev.data || { error: "empty-ping" });
+      };
+      try {
+        target.postMessage({ type: "SHARE_PROBE" }, [ch.port2]);
+      } catch (e) {
+        clearTimeout(timer);
+        resolve({ error: String(e && e.message || e) });
+      }
+    });
+  } catch (e) {
+    info.ping = { error: String(e && e.message || e) };
+  }
+  return info;
+}
+
+/** 待機中SWを有効化（シェルCacheのみ入替。Firestore等の業務データは消さない） */
+async function activateWaitingServiceWorker() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg && reg.waiting) {
+      reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      toast("新しいSWへ切替中…（業務データは消しません）");
+      return true;
+    }
+    if (reg) {
+      try { await reg.update(); } catch {}
+      if (reg.waiting) {
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        toast("新しいSWへ切替中…（業務データは消しません）");
+        return true;
+      }
+    }
+    toast("待機中の新しいSWはありません。門番を開き直してから再共有してください", "error");
+    return false;
+  } catch (e) {
+    toast(e.message || "SW切替に失敗しました", "error");
+    return false;
   }
 }
 
@@ -3481,6 +3588,8 @@ function buildClientShareProbe(extra) {
     search: location.search,
     shareQuery: sp.get("share-target") === "1",
     scannerQuery: sp.get("scanner") === "1",
+    shareSwQuery: sp.get("sw") || "",
+    shareHandledQuery: sp.get("shareHandled") || "",
     pending: hasPendingSharedScan(),
     swControlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
     scopeBase: ledgerScopeBase(),
@@ -3488,6 +3597,20 @@ function buildClientShareProbe(extra) {
     diagUrl: sharedScanDiagUrl(),
     ...(extra || {})
   };
+}
+
+async function enrichShareProbe(probe) {
+  try { probe.swState = await probeServiceWorkerState(); } catch (e) {
+    probe.swState = { ping: { error: String(e && e.message || e) } };
+  }
+  try { probe.cacheInspect = await inspectSharedScanCache(); } catch (e) {
+    probe.cacheInspect = { error: String(e && e.message || e) };
+  }
+  try {
+    const swDiag = await readShareDiagFromCache();
+    if (swDiag) probe.swDiag = swDiag;
+  } catch {}
+  return probe;
 }
 
 /**
@@ -3501,16 +3624,12 @@ async function consumeSharedScannerImport() {
   const pending = hasPendingSharedScan();
   if (!fromQuery && !pending) return false;
 
-  const probe = buildClientShareProbe({ stage: "page-consume-start" });
-  let swDiag = null;
-  try {
-    swDiag = await readShareDiagFromCache();
-    if (swDiag) probe.swDiag = swDiag;
-  } catch {}
+  const probe = await enrichShareProbe(buildClientShareProbe({ stage: "page-consume-start" }));
+  const swDiag = probe.swDiag || null;
 
   try {
     const cache = await caches.open(SHARED_SCAN_CACHE);
-    // 新旧キー両対応（v107相対 → v108絶対）
+    // 新旧キー両対応
     let res = await cache.match(sharedScanFileUrl());
     if (!res) {
       try { res = await cache.match(new URL("./__shared_scan__", location.href).href); } catch {}
@@ -3521,14 +3640,19 @@ async function consumeSharedScannerImport() {
 
     probe.cacheMatch = !!res;
     if (!res) {
-      probe.stage = swDiag
-        ? (swDiag.cached ? "page-cache-miss-after-sw-cached" : `page-no-file(${swDiag.stage || "sw"})`)
-        : "page-no-sw-diag";
-      // SW診断が無い＝POSTをSWが処理していない可能性が高い
+      if (swDiag) {
+        probe.stage = swDiag.cached ? "page-cache-miss-after-sw-cached" : `page-no-file(${swDiag.stage || "sw"})`;
+      } else if (probe.shareSwQuery) {
+        probe.stage = `page-no-diag-but-sw-query(${probe.shareSwQuery})`;
+      } else if (probe.shareQuery) {
+        probe.stage = "page-no-sw-diag-old-handler-likely";
+      } else {
+        probe.stage = "page-no-sw-diag";
+      }
       saveShareDiagLocal(probe);
       clearPendingSharedScan();
       openShareDiagPanel(probe);
-      toast("共有ファイルが見つかりませんでした（診断を表示）", "error");
+      toast("共有ファイルが見つかりませんでした（SW診断を表示）", "error");
       return false;
     }
 
@@ -3556,6 +3680,8 @@ async function consumeSharedScannerImport() {
     if (fromQuery) {
       sp.delete("share-target");
       sp.delete("scanner");
+      sp.delete("sw");
+      sp.delete("shareHandled");
       const q = sp.toString();
       history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + location.hash);
     }
@@ -3575,25 +3701,52 @@ function renderShareDiagPanel() {
   const d = state.shareDiag;
   if (!d) return "";
   const sw = d.swDiag || null;
+  const st = d.swState || {};
+  const ci = d.cacheInspect || {};
+  const ping = st.ping || null;
   const fields = (sw && Array.isArray(sw.fields) ? sw.fields : []).map(f =>
     `${f.key}: ${f.kind}${f.name ? ` name=${f.name}` : ""} type=${f.type || "-"} size=${f.size}`
   ).join("\n") || "(なし)";
   const chosen = sw && sw.chosen
     ? `${sw.chosen.key || ""} ${sw.chosen.name || ""} ${sw.chosen.type || ""} ${sw.chosen.size != null ? sw.chosen.size + "B" : ""}`
     : "(なし)";
+  const fmtSw = (label, o) => o
+    ? `${label}: ${o.state || "-"} ${o.scriptURL || ""}`
+    : `${label}: (なし)`;
   const lines = [
     `page.stage: ${d.stage || "-"}`,
     `page.build: ${d.pageBuild || APP_BUILD}`,
     `URL: ${d.href || location.href}`,
     `shareQuery: ${d.shareQuery ? "yes" : "no"} / pending: ${d.pending ? "yes" : "no"}`,
+    `URL.sw (POST処理SW): ${d.shareSwQuery || "(無し＝v109未満のSWがredirectした可能性)"}`,
+    `URL.shareHandled: ${d.shareHandledQuery || "(無し)"}`,
     `SW制御下: ${d.swControlled ? "yes" : "no"}`,
     `scope: ${d.scopeBase || ledgerScopeBase()}`,
     `fileUrl: ${d.fileUrl || sharedScanFileUrl()}`,
+    `diagUrl: ${d.diagUrl || sharedScanDiagUrl()}`,
     `cacheMatch: ${d.cacheMatch == null ? "-" : d.cacheMatch ? "yes" : "no"}`,
     d.file ? `page.file: ${d.file.name} ${d.file.type} ${d.file.size}B` : "page.file: (なし)",
     d.error ? `page.error: ${d.error}` : "",
-    "--- SW診断 ---",
-    sw ? `sw.stage: ${sw.stage}` : "sw.diag: 無し（POSTがSWに届いていない／別版SWの可能性）",
+    "--- 稼働SW ---",
+    `registrations: ${st.registrations != null ? st.registrations : "-"}`,
+    fmtSw("controller", st.controller),
+    fmtSw("active", st.active),
+    fmtSw("waiting", st.waiting),
+    fmtSw("installing", st.installing),
+    ping
+      ? (ping.error
+        ? `ping: ERROR ${ping.error}${ping.hint ? ` (${ping.hint})` : ""}`
+        : `ping.swBuild: ${ping.swBuild || "-"} / cacheName: ${ping.cacheName || "-"} / script: ${ping.scriptURL || "-"}`)
+      : "ping: (未取得)",
+    ping && ping.fileUrl ? `ping.fileUrl: ${ping.fileUrl}` : "",
+    ping && ping.diagUrl ? `ping.diagUrl: ${ping.diagUrl}` : "",
+    "--- 共有Cache検査（削除しない） ---",
+    `keys(${(ci.keys || []).length}): ${(ci.keys || []).join(" | ") || "(空)"}`,
+    `match file abs/rel: ${ci.matchFileAbs ? "yes" : "no"} / ${ci.matchFileRel ? "yes" : "no"}`,
+    `match diag abs/rel: ${ci.matchDiagAbs ? "yes" : "no"} / ${ci.matchDiagRel ? "yes" : "no"}`,
+    ci.error ? `cacheInspect.error: ${ci.error}` : "",
+    "--- SW共有POST診断 ---",
+    sw ? `sw.stage: ${sw.stage}` : "sw.diag: 無し（POST未処理 or 旧SW or 診断キー不一致）",
     sw ? `sw.build: ${sw.swBuild || "-"}` : "",
     sw ? `sw.request: ${sw.requestUrl || "-"}` : "",
     sw ? `sw.content-type: ${sw.contentType || "-"}` : "",
@@ -3605,14 +3758,17 @@ function renderShareDiagPanel() {
     fields
   ].filter(Boolean).join("\n");
 
+  const hasWaiting = !!(st.waiting);
   return `
   <div class="paper-scan-overlay" id="share-diag-overlay" style="z-index:12100">
-    <div class="paper-scan-panel" role="dialog" aria-label="共有経路の診断" style="max-width:520px">
+    <div class="paper-scan-panel" role="dialog" aria-label="共有経路の診断" style="max-width:560px">
       <h3 style="font-size:17px;margin:0 0 8px">共有経路の診断</h3>
-      <p style="font-size:12px;color:#5a7a90;margin:0 0 10px;line-height:1.5">どの段階までファイルが届いたかを表示しています。OCRや業務データは変更していません。</p>
-      <pre style="margin:0 0 12px;padding:10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;max-height:45vh;overflow:auto">${esc(lines)}</pre>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 10px;line-height:1.5">SW版・Cacheキー・POST処理元を切り分けます。業務データは消しません。</p>
+      <pre style="margin:0 0 12px;padding:10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;max-height:42vh;overflow:auto">${esc(lines)}</pre>
       <div style="display:flex;flex-direction:column;gap:8px">
-        <button type="button" class="btn btn-primary" id="share-diag-retry-consume" style="min-height:44px;font-weight:900">キャッシュを再取得</button>
+        <button type="button" class="btn btn-primary" id="share-diag-refresh" style="min-height:44px;font-weight:900">診断を再取得</button>
+        ${hasWaiting ? `<button type="button" class="btn btn-primary" id="share-diag-activate-sw" style="min-height:44px;font-weight:900;background:#ed6c02">待機中SWを有効化して再読込</button>` : `<button type="button" class="btn btn-ghost" id="share-diag-activate-sw" style="min-height:40px;font-weight:800">SWを更新確認（業務データは残す）</button>`}
+        <button type="button" class="btn btn-ghost" id="share-diag-retry-consume" style="min-height:40px;font-weight:800">共有Cacheを再取得</button>
         <button type="button" class="btn btn-ghost" id="share-diag-pick-file" style="min-height:40px;font-weight:800">ファイルから読む（保険）</button>
         <button type="button" class="btn btn-ghost" id="share-diag-close">閉じる</button>
       </div>
@@ -6847,13 +7003,8 @@ function render() {
     const helpDiag = document.getElementById("share-help-open-diag");
     if (helpDiag) helpDiag.onclick = async () => {
       closeScannerShareHelp();
-      const swDiag = await readShareDiagFromCache();
-      const probe = buildClientShareProbe({ stage: "manual-diag", swDiag: swDiag || undefined, cacheMatch: null });
-      try {
-        const cache = await caches.open(SHARED_SCAN_CACHE);
-        probe.cacheMatch = !!(await cache.match(sharedScanFileUrl()));
-      } catch {}
-      if (swDiag) probe.swDiag = swDiag;
+      const probe = await enrichShareProbe(buildClientShareProbe({ stage: "manual-diag", cacheMatch: null }));
+      probe.cacheMatch = !!(probe.cacheInspect && probe.cacheInspect.matchFileAbs);
       saveShareDiagLocal(probe);
       openShareDiagPanel(probe);
     };
@@ -6863,6 +7014,30 @@ function render() {
   if (state.shareDiag) {
     const closeDiag = document.getElementById("share-diag-close");
     if (closeDiag) closeDiag.onclick = () => closeShareDiagPanel();
+    const refresh = document.getElementById("share-diag-refresh");
+    if (refresh) refresh.onclick = async () => {
+      const probe = await enrichShareProbe(buildClientShareProbe({
+        stage: "manual-refresh",
+        cacheMatch: null
+      }));
+      probe.cacheMatch = !!(probe.cacheInspect && (probe.cacheInspect.matchFileAbs || probe.cacheInspect.matchFileRel));
+      saveShareDiagLocal(probe);
+      openShareDiagPanel(probe);
+    };
+    const activateSw = document.getElementById("share-diag-activate-sw");
+    if (activateSw) activateSw.onclick = async () => {
+      const ok = await activateWaitingServiceWorker();
+      if (ok) {
+        // controllerchange で再読込される想定。されなければ手動
+        setTimeout(() => {
+          if (!window._lgReloading) location.reload();
+        }, 800);
+      } else {
+        const probe = await enrichShareProbe(buildClientShareProbe({ stage: "after-sw-update-check" }));
+        saveShareDiagLocal(probe);
+        openShareDiagPanel(probe);
+      }
+    };
     const retry = document.getElementById("share-diag-retry-consume");
     if (retry) retry.onclick = async () => {
       closeShareDiagPanel();
