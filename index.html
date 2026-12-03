@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v106-digit-ocr";
+const APP_BUILD = "20261203-v107-share-first";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
@@ -1681,7 +1681,8 @@ const state = {
   photoMemosByCustomer: {}, // 客先名 → [{ id, dataUrl, takenAt }]（選んでいる客先だけの写真）
   photoView: null, // 拡大表示中の dataUrl
   paperScan: null, // { busy, progress, imageUrl, rows:[{name,qty,raw}] }
-  updateReady: false // 新しい版のSWが待ち → バナー表示
+  updateReady: false, // 新しい版のSWが待ち → バナー表示
+  scannerShareHelp: false // ScanSnap共有の手順パネル
 };
 
 const PHOTO_MEMO_MAX = 3;
@@ -2651,6 +2652,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
   };
 
   let worker;
+  let digitWorker = null;
   try {
     worker = await Tesseract.createWorker("jpn+eng", 1, {
       logger: m => {
@@ -2666,6 +2668,14 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
       });
     } catch (e2) {
       throw new Error("読み取りの準備に失敗しました。ネット接続を確認して再試行してください");
+    }
+  }
+  // スキャナー点数: jpn ワーカー＋whitelist だと生値空・conf0 になりやすい → eng 専用
+  if (scannerMode) {
+    try {
+      digitWorker = await Tesseract.createWorker("eng", 1);
+    } catch {
+      digitWorker = null;
     }
   }
 
@@ -2691,28 +2701,29 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
       let qtyCell;
       let qtyRes;
       let rejectReason = "";
+      let digitEngine = "main";
       if (scannerMode) {
+        qtyCell = prepareScannerQtyCanvas(full, qx, y + qtyPadY, qw, qtyHh);
+        const dw = digitWorker || worker;
+        digitEngine = digitWorker ? "eng" : "main";
         try {
-          await worker.setParameters({
+          await dw.setParameters({
             tessedit_char_whitelist: "0123456789",
             classify_bln_numeric_mode: "1",
-            tessedit_pageseg_mode: "8" // 単語単位（1桁向き）
+            tessedit_pageseg_mode: "8"
           });
         } catch {}
-        qtyCell = prepareScannerQtyCanvas(full, qx, y + qtyPadY, qw, qtyHh);
-        qtyRes = await worker.recognize(qtyCell);
-        // 空なら single-char でもう一度
+        qtyRes = await dw.recognize(qtyCell);
         let rawTry = String(qtyRes && qtyRes.data && qtyRes.data.text || "");
         if (!parseOcrDigits(rawTry).qty) {
           try {
-            await worker.setParameters({
+            await dw.setParameters({
               tessedit_char_whitelist: "0123456789",
               classify_bln_numeric_mode: "1",
               tessedit_pageseg_mode: "10"
             });
           } catch {}
-          qtyRes = await worker.recognize(qtyCell);
-          rawTry = String(qtyRes && qtyRes.data && qtyRes.data.text || "");
+          qtyRes = await dw.recognize(qtyCell);
         }
       } else {
         try {
@@ -2755,6 +2766,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
             rawText: rawText.replace(/\s+/g, " ").trim().slice(0, 24),
             conf: Math.round(conf),
             rejectReason,
+            digitEngine: scannerMode ? digitEngine : "",
             nameUrl: nameCell.toDataURL("image/jpeg", 0.7),
             qtyUrl: qtyCell.toDataURL("image/jpeg", 0.72)
           });
@@ -2773,6 +2785,7 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
     }
   } finally {
     try { await worker.terminate(); } catch {}
+    try { if (digitWorker) await digitWorker.terminate(); } catch {}
   }
 
   const qtyByMaster = Object.fromEntries(itemNames.map(name => [name, { qty: "", raw: "", paperName: "", matchScore: 0 }]));
@@ -3434,6 +3447,7 @@ async function consumeSharedScannerImport() {
     const fname = res.headers.get("X-File-Name") || "scan.jpg";
     const ftype = blob.type || res.headers.get("Content-Type") || "application/octet-stream";
     rememberPendingSharedScan({ fileName: fname, type: ftype });
+    toast(`共有を受け取りました（${fname}）。読み取りを開始します`);
     // 正規化成功までは Cache を残す（失敗時に再試行できるように）
     const file = new File([blob], fname, { type: ftype });
     await startPaperScanFromScannerFile(file);
@@ -3988,8 +4002,41 @@ function openScanSnapHomeApp() {
     } catch {}
   }
   toast(opened
-    ? "ScanSnap Home を開きました。スキャン後は共有または「スキャナー画像から読む」で取り込んでください"
+    ? "ScanSnap Home を開きました。スキャン後 → 共有 →「入出荷台帳」"
     : "ScanSnap Home を自動で開けませんでした。ホーム画面から開いてください", opened ? undefined : "error");
+}
+
+function openScannerShareHelp() {
+  state.scannerShareHelp = true;
+  render();
+}
+
+function closeScannerShareHelp() {
+  state.scannerShareHelp = false;
+  render();
+}
+
+/** ScanSnap → 共有がリストに出ないときの最短リカバリ */
+function renderScannerShareHelp() {
+  if (!state.scannerShareHelp) return "";
+  return `
+  <div class="paper-scan-overlay" id="scanner-share-help-overlay" style="z-index:12000">
+    <div class="paper-scan-panel" role="dialog" aria-label="ScanSnapからの取り込み手順" style="max-width:440px">
+      <h3 style="font-size:17px;margin:0 0 8px">ScanSnapから取り込む（最短）</h3>
+      <ol style="margin:0 0 12px;padding-left:1.2em;font-size:13px;line-height:1.65;color:#234">
+        <li><b>このアプリをホーム画面に追加済み</b>であること（共有一覧に出すため）</li>
+        <li>一覧に「入出荷台帳」が無いときは、ホームのショートカットを<strong>削除→門番の台帳を開き直して再追加</strong></li>
+        <li>ScanSnap Home でスキャン → <b>共有</b> → <b>入出荷台帳</b></li>
+        <li>共有に出ないときだけ Files で「アプリで開く」、または下の「スキャナー画像から読む」</li>
+      </ol>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">JPEG推奨。PDFでも可。カメラ枠は使いません。版 ${esc(APP_BUILD)}</p>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" class="btn btn-primary" id="share-help-open-scansnap" style="min-height:48px;font-weight:900">① ScanSnap Home を開く</button>
+        <button type="button" class="btn btn-ghost" id="share-help-pick-file" style="min-height:44px;font-weight:800">② 代わりにファイルを選ぶ</button>
+        <button type="button" class="btn btn-ghost" id="share-help-close">閉じる</button>
+      </div>
+    </div>
+  </div>`;
 }
 
 /**
@@ -4266,7 +4313,7 @@ function renderPaperScanModal() {
         <div style="display:flex;flex-wrap:wrap;gap:8px">
           ${debugCrops.map(d => `
             <div style="width:148px">
-              <div style="font-size:10px;color:#888;margin-bottom:2px;line-height:1.35">行${esc((d.row || 0) + 1)} ${esc(d.paperName || "")}<br>生「${esc(d.rawText || "")}」conf${esc(d.conf != null ? d.conf : "-")} → 前${esc(d.qtyBeforeGate || "空")}／後${esc(d.qty || "空")}${d.rejectReason ? `／除外:${esc(d.rejectReason)}` : ""}</div>
+              <div style="font-size:10px;color:#888;margin-bottom:2px;line-height:1.35">行${esc((d.row || 0) + 1)} ${esc(d.paperName || "")}${d.digitEngine ? ` [${esc(d.digitEngine)}]` : ""}<br>生「${esc(d.rawText || "")}」conf${esc(d.conf != null ? d.conf : "-")} → 前${esc(d.qtyBeforeGate || "空")}／後${esc(d.qty || "空")}${d.rejectReason ? `／除外:${esc(d.rejectReason)}` : ""}</div>
               <div style="display:flex;gap:4px">
                 <img src="${d.nameUrl}" alt="name" style="width:70px;height:40px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
                 <img src="${d.qtyUrl}" alt="qty" style="width:48px;height:40px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
@@ -6398,8 +6445,12 @@ function render() {
           ${state.tab === 0 ? `
           <div style="flex-shrink:0;margin-bottom:8px">
             <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
-            <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="ScanSnapなどで撮ったJPEG/PDFを、カメラ用の枠切り抜きなしで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>🖨️ スキャナー画像から読む<small>JPEG推奨・位置合わせあり・既存OCRへ</small></button>
-            <button type="button" class="btn btn-ghost" id="btn-open-scansnap" style="width:100%;margin-top:6px;min-height:40px;font-weight:700">ScanSnap Home を開く</button>
+            <div style="margin-top:8px;padding:10px 10px 8px;border:1px solid #9fc4de;border-radius:10px;background:#f3f8ff">
+              <div style="font-size:12px;font-weight:900;color:#1565c0;margin-bottom:6px">スキャナー最短ルート</div>
+              <button type="button" class="btn btn-primary" id="btn-open-scansnap" style="width:100%;min-height:44px;font-weight:900;margin-bottom:6px">① ScanSnap Home を開く</button>
+              <button type="button" class="btn btn-ghost" id="btn-scanner-share-help" style="width:100%;min-height:40px;font-weight:800;margin-bottom:6px">② 共有の受け取り手順</button>
+              <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="共有に出ないときの保険。JPEG/PDFを直接選びます" ${state.customer && !state.items.length ? "disabled" : ""} style="margin-top:0">③ ファイルから読む（保険）<small>共有に出ないとき／JPEG推奨</small></button>
+            </div>
             <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
             <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
           </div>` : ""}
@@ -6432,6 +6483,7 @@ function render() {
     ${state.detail ? renderDetail(state.detail) : ""}
     ${state.invoiceMemo ? renderInvoiceMemo(state.invoiceMemo) : ""}
     ${state.paperScan ? renderPaperScanModal() : ""}
+    ${state.scannerShareHelp ? renderScannerShareHelp() : ""}
     ${state.masterForm ? renderMasterForm() : ""}
     ${state.itemAddOpen ? renderItemAddPanel() : ""}
     ${state.photoView ? renderPhotoView() : ""}`;
@@ -6628,6 +6680,18 @@ function render() {
   }
   const openScanSnapBtn = document.getElementById("btn-open-scansnap");
   if (openScanSnapBtn) openScanSnapBtn.onclick = () => openScanSnapHomeApp();
+  const shareHelpBtn = document.getElementById("btn-scanner-share-help");
+  if (shareHelpBtn) shareHelpBtn.onclick = () => openScannerShareHelp();
+  if (state.scannerShareHelp) {
+    const closeHelp = document.getElementById("share-help-close");
+    if (closeHelp) closeHelp.onclick = () => closeScannerShareHelp();
+    const helpOpenSs = document.getElementById("share-help-open-scansnap");
+    if (helpOpenSs) helpOpenSs.onclick = () => { closeScannerShareHelp(); openScanSnapHomeApp(); };
+    const helpPick = document.getElementById("share-help-pick-file");
+    if (helpPick) helpPick.onclick = () => { closeScannerShareHelp(); pickPaperScanScannerFile(); };
+    const helpOverlay = document.getElementById("scanner-share-help-overlay");
+    if (helpOverlay) helpOverlay.onclick = e => { if (e.target === helpOverlay) closeScannerShareHelp(); };
+  }
   if (state.paperScan) {
     const cancel = document.getElementById("paper-scan-cancel");
     if (cancel) cancel.onclick = () => closePaperScan();
