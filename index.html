@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v103-ocr-cols";
+const APP_BUILD = "20261203-v104-scanner-respect";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
@@ -2098,39 +2098,80 @@ function findPaperContentBounds(img) {
   };
 }
 
-/**
- * ScanSnap等のフルページ画像を PAPER_FORM 座標に合わせて正規化する。
- * - 帳票が横向きJPEGでも縦長に回す
- * - 余白を content bounds で落としてから aspect にフィット
- * （カメラ用ガイド枠クロップは使わない）
- */
-async function prepareScannerImageForOcr(dataUrl) {
-  const targetAspect = PAPER_FORM.aspect;
-  let best = null;
-  for (const rot of [0, 90, 180, 270]) {
-    const url = rot ? await rotateDataUrl(dataUrl, rot) : dataUrl;
-    const img = await loadImageFromUrl(url);
-    const bounds = findPaperContentBounds(img);
-    const asp = bounds.w / Math.max(bounds.h, 1);
-    const aspectErr = Math.abs(asp - targetAspect) / Math.max(targetAspect, 1e-6);
-    // 帳票は縦長（h>=w）を優先
-    const orientPenalty = bounds.h + 1 >= bounds.w ? 0 : 0.55;
-    const score = aspectErr + orientPenalty;
-    if (!best || score < best.score) {
-      best = { rot, url, img, bounds, aspectErr, score, asp };
+/** 上端帯のインク密度（ヘッダがある向きの判定用。180自動は使わない） */
+function measureTopBandInk(img, bandFrac = 0.08) {
+  const maxEdge = 360;
+  const scale = Math.min(1, maxEdge / Math.max(img.width, img.height, 1));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const y1 = Math.max(1, Math.round(h * bandFrac));
+  let dark = 0;
+  let n = 0;
+  for (let y = 0; y < y1; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const g = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+      n += 1;
+      if (g < 150) dark += 1;
     }
   }
-  const { img, bounds, rot, aspectErr, asp } = best;
-  const outH = Math.min(SCANNER_OCR_MAX_EDGE, Math.max(bounds.h, 900));
-  const outW = Math.max(1, Math.round(outH * targetAspect));
+  return n ? dark / n : 0;
+}
+
+/**
+ * スキャナー画像の正規化（v104）。
+ * ScanSnapは既に正立・矩形化済みが多いので:
+ * - 原則 回転しない（180自動は禁止。縦長のまま尊重）
+ * - 明らかに横長(w>h)のときだけ 90/270 をヘッダ帯で選ぶ
+ * - 余白は軽く落とすが PAPER_FORM.aspect へ引き伸ばさない（列ずれ防止）
+ * - カメラ用ガイド枠クロップは使わない
+ */
+async function prepareScannerImageForOcr(dataUrl) {
+  let workingUrl = dataUrl;
+  let rot = 0;
+  let img = await loadImageFromUrl(workingUrl);
+  // 横長だけ向き補正。縦長（ScanSnapの通常出力）は触らない
+  if (img.width > img.height * 1.05) {
+    const url90 = await rotateDataUrl(workingUrl, 90);
+    const url270 = await rotateDataUrl(workingUrl, 270);
+    const img90 = await loadImageFromUrl(url90);
+    const img270 = await loadImageFromUrl(url270);
+    const s90 = measureTopBandInk(img90);
+    const s270 = measureTopBandInk(img270);
+    if (s270 > s90 * 1.05) {
+      rot = 270;
+      workingUrl = url270;
+      img = img270;
+    } else {
+      rot = 90;
+      workingUrl = url90;
+      img = img90;
+    }
+  }
+  const bounds = findPaperContentBounds(img);
+  const asp = bounds.w / Math.max(bounds.h, 1);
+  let outW = bounds.w;
+  let outH = bounds.h;
+  const maxE = Math.max(outW, outH) || 1;
+  if (maxE > SCANNER_OCR_MAX_EDGE) {
+    const s = SCANNER_OCR_MAX_EDGE / maxE;
+    outW = Math.max(1, Math.round(outW * s));
+    outH = Math.max(1, Math.round(outH * s));
+  }
   const c = document.createElement("canvas");
   c.width = outW;
   c.height = outH;
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, outW, outH);
-  // 余白除去後の帳票を PAPER_FORM 縦横比へフィット（わずかな伸縮は許容）
   ctx.imageSmoothingEnabled = true;
+  // 引き伸ばさず、切り出し縦横比を維持したまま縮小のみ
   ctx.drawImage(
     img,
     bounds.x, bounds.y, bounds.w, bounds.h,
@@ -2139,16 +2180,17 @@ async function prepareScannerImageForOcr(dataUrl) {
   return {
     dataUrl: c.toDataURL("image/jpeg", 0.92),
     meta: {
-      method: "scanner_align",
+      method: "scanner_respect",
       source: "scanner",
       rotation: rot,
-      aspectErr: Math.round(aspectErr * 1000) / 1000,
+      aspectErr: Math.round(Math.abs(asp - PAPER_FORM.aspect) / PAPER_FORM.aspect * 1000) / 1000,
       contentAspect: Math.round(asp * 1000) / 1000,
       bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
       outW,
       outH,
       srcW: img.width,
-      srcH: img.height
+      srcH: img.height,
+      stretched: false
     }
   };
 }
@@ -2499,20 +2541,8 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
     }
   }
 
-  // 品名がほとんど読めなかったときだけ、従来どおり上から順に当てる（並びが同じ前提）
-  let orderFallback = false;
-  if (nameHits === 0 && paperRows.some(r => r.qty)) {
-    orderFallback = true;
-    const n = Math.min(itemNames.length, paperRows.length);
-    for (let i = 0; i < n; i++) {
-      qtyByMaster[itemNames[i]] = {
-        qty: paperRows[i].qty,
-        raw: paperRows[i].raw,
-        paperName: paperRows[i].paperName || "",
-        matchScore: 0
-      };
-    }
-  }
+  // 品名が読めないときの「上から順に当てる」は誤反映の原因になるため無効（カメラ／スキャナー共通）
+  const orderFallback = false;
 
   const rows = itemNames.map(name => ({
     name,
@@ -3458,16 +3488,21 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
 
     let target = null;
     let autoBound = false;
-    // ファイル名の客先は自動確定に使わない（誤登録防止）
+    const topCand = match.candidates && match.candidates[0];
+    const topScore = topCand ? Number(topCand.score) || 0 : 0;
+    const scannerStrict = scanSource === "scanner";
+    // ファイル名の客先は自動確定に使わない。スキャナーは弱い一致も手動へ（誤紐づけ防止）
     if (!match.lowQuality && match.chosen) {
-      target = match.chosen;
-      autoBound = true;
-    } else if (state.customer && state.items.length) {
-      // 読めなかった／曖昧なときは、すでに選んでいる客先で続行
+      const needScore = scannerStrict ? 82 : 70;
+      if (!isLowQualityCustomerOcr(detected) && topScore >= needScore) {
+        target = match.chosen;
+        autoBound = true;
+      }
+    } else if (!scannerStrict && state.customer && state.items.length) {
+      // カメラのみ: 読めないときは選択済み客先で続行可
       target = state.customer;
-      const alt = match.candidates && match.candidates[0];
-      if (!match.lowQuality && alt && alt.name !== state.customer && alt.score >= 78) {
-        target = alt.name;
+      if (!match.lowQuality && topCand && topCand.name !== state.customer && topScore >= 78) {
+        target = topCand.name;
         autoBound = true;
       }
     }
@@ -3477,7 +3512,10 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       else if (!state.items.length) loadCustomerItems(target);
     }
 
-    if (!state.customer || !state.items.length || match.lowQuality) {
+    const forcePickCustomer = !skipCustomerOcr && scannerStrict && (
+      !autoBound || match.lowQuality || isLowQualityCustomerOcr(detected)
+    );
+    if (!state.customer || !state.items.length || match.lowQuality || forcePickCustomer) {
       state.paperScan = {
         phase: "pickCustomer",
         busy: false,
@@ -3554,8 +3592,8 @@ async function startPaperScanFromDataUrl(dataUrl, opts = {}) {
       warpMeta: warpMetaKeep || null
     };
     render();
-    if (tensuMeta.orderFallback) {
-      toast("紙の品名が読めなかったので、上から順に当てています。紙とマスタの並びが違うときは手で直してください", "error");
+    if (tensuMeta.nameHits === 0) {
+      toast("品名を読めませんでした。切り出し位置を確認するか、撮り直してください（上から順の自動割当はしません）", "error");
     } else if (tensuMeta.unmatchedPaper && tensuMeta.unmatchedPaper.length) {
       toast(`客先名OK。紙の品名を照合しましたが、マスタに無い行が ${tensuMeta.unmatchedPaper.length} 件あります。確認してください（自動保存はしません）`);
     } else if (autoBound) {
@@ -3631,6 +3669,34 @@ function applyPaperScanToItems() {
     setTimeout(() => {
       try { pickPaperScanScannerFile(); } catch {}
     }, 450);
+  }
+}
+
+/** スキャナー画像が稀に逆さまのときだけ手動で180°して再OCR（自動では回さない） */
+async function rotateScannerImage180AndRetry() {
+  const ps = state.paperScan;
+  if (!ps || !ps.imageUrl) {
+    toast("画像がありません", "error");
+    return;
+  }
+  toast("180°回転して再読み取り中…");
+  try {
+    const url = await rotateDataUrl(ps.imageUrl, 180);
+    const prevRot = Number(ps.warpMeta && ps.warpMeta.rotation) || 0;
+    await startPaperScanFromDataUrl(url, {
+      aligned: true,
+      source: "scanner",
+      fileNameHint: ps.fileNameHint || "",
+      warpMeta: {
+        ...(ps.warpMeta || {}),
+        method: "scanner_manual_180",
+        rotation: (prevRot + 180) % 360,
+        stretched: false
+      }
+    });
+  } catch (e) {
+    console.error(e);
+    toast(e.message || "回転再読み取りに失敗しました", "error");
   }
 }
 
@@ -3900,8 +3966,8 @@ function renderPaperScanModal() {
   const detectedLine = ps.detectedCustomer
     ? `紙の客先名「${esc(ps.detectedCustomer)}」${ps.detectedGroup ? `（グループ ${esc(ps.detectedGroup)}）` : ""}→ 紐づけ「${esc(state.customer)}」。`
     : `客先「${esc(state.customer)}」。`;
-  const matchLine = meta.orderFallback
-    ? `<span style="color:#c62828;font-weight:700">品名が読めず、上から順に当てています（紙とマスタの並びが同じときだけ正しい）。</span>`
+  const matchLine = (meta.nameHits === 0)
+    ? `<span style="color:#c62828;font-weight:700">品名を読めませんでした。上から順の自動割当はしません。切り出しや向きを確認してください。</span>`
     : (unmatched.length
       ? `紙の品名を照合。マスタに無い行 ${unmatched.length} 件${unmatched[0] && unmatched[0].paperName ? `（例: ${esc(unmatched[0].paperName)}）` : ""}。`
       : "紙の品名をマスタに照合して点数を載せました。");
@@ -3965,6 +4031,7 @@ function renderPaperScanModal() {
         </div>
         <div class="paper-scan-actions" style="flex-wrap:wrap">
           <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
+          ${ps.source === "scanner" ? `<button type="button" class="btn btn-ghost" id="paper-scan-rotate-180" ${ps.busy ? "disabled" : ""}>上下逆なら180°再読取</button>` : ""}
           <button type="button" class="btn btn-ghost" id="paper-scan-apply-raw-verify" ${ps.busy || !paperRaw.length ? "disabled" : ""} title="pricesマスタは変更しません">紙の行で反映テスト</button>
           <button type="button" class="btn btn-primary" id="paper-scan-apply" ${ps.busy ? "disabled" : ""}>数量に反映</button>
         </div>
@@ -6365,6 +6432,8 @@ function render() {
       });
       applyPaperScanToItems();
     };
+    const rot180 = document.getElementById("paper-scan-rotate-180");
+    if (rot180) rot180.onclick = () => rotateScannerImage180AndRetry();
     const applyRawVerify = document.getElementById("paper-scan-apply-raw-verify");
     if (applyRawVerify) applyRawVerify.onclick = () => applyPaperScanRawRowsVerifyOnly();
     const pickQ = document.getElementById("paper-scan-pick-q");
