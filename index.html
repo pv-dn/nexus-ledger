@@ -495,7 +495,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v105-tensu-grid";
+const APP_BUILD = "20261203-v106-digit-ocr";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHARED_SCAN_URL = "./__shared_scan__";
@@ -1823,8 +1823,8 @@ function measureBinaryInkRatio(canvas) {
 }
 
 /**
- * 二値化済みセルが「縦罫線だけ」か判定（数字1との誤認防止）
- * 暗い画素が細い縦帯に集中し、高さいっぱいに伸びているとき true
+ * 「縦罫線だけ」か判定（数字1は消さない）。
+ * ごく細い縦帯が高さいっぱい・端に寄り、インクが線状のときだけ true。
  */
 function looksLikeVerticalRuleOnly(canvas) {
   try {
@@ -1834,13 +1834,14 @@ function looksLikeVerticalRuleOnly(canvas) {
     let total = 0;
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        if (data[(y * width + x) * 4] < 48) {
+        const g = data[(y * width + x) * 4];
+        if (g < 80) {
           colDark[x] += 1;
           total += 1;
         }
       }
     }
-    if (total < height * 0.35) return false;
+    if (total < height * 0.45) return false;
     let peak = 0;
     let peakX = 0;
     for (let x = 0; x < width; x++) {
@@ -1850,14 +1851,60 @@ function looksLikeVerticalRuleOnly(canvas) {
       }
     }
     let near = 0;
-    for (let x = Math.max(0, peakX - 2); x <= Math.min(width - 1, peakX + 2); x++) near += colDark[x];
-    const concentrated = near / total > 0.58;
-    const tall = peak / height > 0.55;
-    const narrow = width > 8 && (5 / width) < 0.45;
-    return concentrated && tall && narrow;
+    for (let x = Math.max(0, peakX - 1); x <= Math.min(width - 1, peakX + 1); x++) near += colDark[x];
+    const concentrated = near / total > 0.78;
+    const tall = peak / height > 0.82;
+    const atEdge = peakX <= width * 0.18 || peakX >= width * 0.82;
+    // 手書き1は中央寄り・線が太いことが多い。端の極細縦線だけ罫線扱い
+    return concentrated && tall && atEdge;
   } catch {
     return false;
   }
+}
+
+/**
+ * スキャナー点数セル専用: 白余白＋弱いコントラスト（強い二値化で手書きを潰さない）
+ */
+function prepareScannerQtyCanvas(fullCanvas, sx, sy, sw, sh) {
+  const zoom = 6.5;
+  const pad = 14;
+  const innerW = Math.max(1, Math.round(sw * zoom));
+  const innerH = Math.max(1, Math.round(sh * zoom));
+  const tmp = document.createElement("canvas");
+  tmp.width = innerW;
+  tmp.height = innerH;
+  const tctx = tmp.getContext("2d");
+  tctx.imageSmoothingEnabled = true;
+  tctx.fillStyle = "#fff";
+  tctx.fillRect(0, 0, innerW, innerH);
+  tctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, innerW, innerH);
+  const idata = tctx.getImageData(0, 0, innerW, innerH);
+  const d = idata.data;
+  let min = 255;
+  let max = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+    if (g < min) min = g;
+    if (g > max) max = g;
+  }
+  const span = Math.max(18, max - min);
+  for (let i = 0; i < d.length; i += 4) {
+    const g = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+    let v = ((g - min) / span) * 255;
+    // 柔らかい強調（完全二値化しない）
+    if (v < 165) v = Math.max(0, v * 0.42);
+    else v = Math.min(255, 210 + (v - 165) * 0.35);
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  tctx.putImageData(idata, 0, 0);
+  const cell = document.createElement("canvas");
+  cell.width = innerW + pad * 2;
+  cell.height = innerH + pad * 2;
+  const ctx = cell.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, cell.width, cell.height);
+  ctx.drawImage(tmp, pad, pad);
+  return cell;
 }
 
 /** 本文帯の縦罫線 xFrac（0..1）を検出 */
@@ -2635,39 +2682,81 @@ async function ocrPaperTensuFromDataUrl(dataUrl, itemNames, onProgress, opts = {
       const nameCell = cropCell(nameX, y + padY, nameW, hh, 2.8, "name");
       const nameRes = await worker.recognize(nameCell);
       const paperName = cleanPaperItemOcrText(nameRes && nameRes.data && nameRes.data.text);
-      try {
-        await worker.setParameters({
-          tessedit_char_whitelist: "0123456789",
-          classify_bln_numeric_mode: "1",
-          tessedit_pageseg_mode: "7"
-        });
-      } catch {}
-      // 点数セル内側のみ（geo で罫線内側済み）。洗い・仕上げ・包装は含めない
+      // 点数セル内側のみ。洗い・仕上げ・包装は含めない
       const qx = tensuX;
       const qw = Math.max(16, tensuW);
-      const qtyCell = cropCell(qx, y + padY, qw, hh, 5.2, "qty");
-      const qtyRes = await worker.recognize(qtyCell);
-      let parsed = parseOcrDigits(qtyRes && qtyRes.data && qtyRes.data.text);
-      // 空欄ノイズ対策。インクが薄い＝点数空のまま（隣列の数字は見に行かない）
+      // スキャナー: 横罫線を避けるため上下も少し内側
+      const qtyPadY = scannerMode ? Math.round(rowH * 0.18) : padY;
+      const qtyHh = scannerMode ? Math.max(10, Math.round(rowH * 0.62)) : hh;
+      let qtyCell;
+      let qtyRes;
+      let rejectReason = "";
+      if (scannerMode) {
+        try {
+          await worker.setParameters({
+            tessedit_char_whitelist: "0123456789",
+            classify_bln_numeric_mode: "1",
+            tessedit_pageseg_mode: "8" // 単語単位（1桁向き）
+          });
+        } catch {}
+        qtyCell = prepareScannerQtyCanvas(full, qx, y + qtyPadY, qw, qtyHh);
+        qtyRes = await worker.recognize(qtyCell);
+        // 空なら single-char でもう一度
+        let rawTry = String(qtyRes && qtyRes.data && qtyRes.data.text || "");
+        if (!parseOcrDigits(rawTry).qty) {
+          try {
+            await worker.setParameters({
+              tessedit_char_whitelist: "0123456789",
+              classify_bln_numeric_mode: "1",
+              tessedit_pageseg_mode: "10"
+            });
+          } catch {}
+          qtyRes = await worker.recognize(qtyCell);
+          rawTry = String(qtyRes && qtyRes.data && qtyRes.data.text || "");
+        }
+      } else {
+        try {
+          await worker.setParameters({
+            tessedit_char_whitelist: "0123456789",
+            classify_bln_numeric_mode: "1",
+            tessedit_pageseg_mode: "7"
+          });
+        } catch {}
+        qtyCell = cropCell(qx, y + padY, qw, hh, 5.2, "qty");
+        qtyRes = await worker.recognize(qtyCell);
+      }
+      const rawText = String(qtyRes && qtyRes.data && qtyRes.data.text || "");
+      const conf = Number(qtyRes && qtyRes.data && qtyRes.data.confidence) || 0;
+      let parsed = parseOcrDigits(rawText);
+      const qtyBeforeGate = parsed.qty || "";
+      // 空欄ノイズ対策（スキャナーは手書き1桁を消しすぎない）
       if (parsed.qty) {
         const ink = measureBinaryInkRatio(qtyCell);
         const minInk = scannerMode
-          ? (String(parsed.qty).length <= 1 ? 0.0008 : 0.002)
+          ? (String(parsed.qty).length <= 1 ? 0.00035 : 0.0012)
           : 0.003;
-        if (ink < minInk) parsed = { qty: "", raw: parsed.raw };
-        // 縦罫線を「1」と読む典型パターンを捨てる
-        if (parsed.qty === "1" && looksLikeVerticalRuleOnly(qtyCell)) {
+        if (ink < minInk) {
+          rejectReason = `ink:${Math.round(ink * 10000) / 10000}`;
+          parsed = { qty: "", raw: parsed.raw };
+        }
+        // 端の極細縦線だけ「1」除外。本物の手書き1は残す
+        if (parsed.qty === "1" && looksLikeVerticalRuleOnly(qtyCell) && conf < 72) {
+          rejectReason = "vline";
           parsed = { qty: "", raw: parsed.raw || "1" };
         }
       }
-      if (scannerMode && debugCrops.length < 6) {
+      if (scannerMode && debugCrops.length < 8) {
         try {
           debugCrops.push({
             row: i,
             paperName,
             qty: parsed.qty || "",
+            qtyBeforeGate,
+            rawText: rawText.replace(/\s+/g, " ").trim().slice(0, 24),
+            conf: Math.round(conf),
+            rejectReason,
             nameUrl: nameCell.toDataURL("image/jpeg", 0.7),
-            qtyUrl: qtyCell.toDataURL("image/jpeg", 0.7)
+            qtyUrl: qtyCell.toDataURL("image/jpeg", 0.72)
           });
         } catch {}
       }
@@ -4173,14 +4262,14 @@ function renderPaperScanModal() {
   const debugCrops = Array.isArray(meta.debugCrops) ? meta.debugCrops : [];
   const debugCropsHtml = debugCrops.length
     ? `<div style="margin:8px 0 0;padding:8px;border:1px dashed #9fc4de;border-radius:8px;background:#fff">
-        <div style="font-size:11px;font-weight:800;color:#5a7a90;margin-bottom:6px">切り出し確認（品名／点数のみ・洗い仕上げ包装は対象外）</div>
+        <div style="font-size:11px;font-weight:800;color:#5a7a90;margin-bottom:6px">切り出し確認（品名／点数のみ）※生値→判定後</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
           ${debugCrops.map(d => `
-            <div style="width:120px">
-              <div style="font-size:10px;color:#888;margin-bottom:2px">行${esc((d.row || 0) + 1)} ${esc(d.paperName || "")} / ${esc(d.qty || "空")}</div>
+            <div style="width:148px">
+              <div style="font-size:10px;color:#888;margin-bottom:2px;line-height:1.35">行${esc((d.row || 0) + 1)} ${esc(d.paperName || "")}<br>生「${esc(d.rawText || "")}」conf${esc(d.conf != null ? d.conf : "-")} → 前${esc(d.qtyBeforeGate || "空")}／後${esc(d.qty || "空")}${d.rejectReason ? `／除外:${esc(d.rejectReason)}` : ""}</div>
               <div style="display:flex;gap:4px">
-                <img src="${d.nameUrl}" alt="name" style="width:70px;height:36px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
-                <img src="${d.qtyUrl}" alt="qty" style="width:40px;height:36px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
+                <img src="${d.nameUrl}" alt="name" style="width:70px;height:40px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
+                <img src="${d.qtyUrl}" alt="qty" style="width:48px;height:40px;object-fit:contain;background:#fafafa;border:1px solid #ddd">
               </div>
             </div>`).join("")}
         </div>
