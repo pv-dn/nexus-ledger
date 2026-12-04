@@ -217,13 +217,23 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .paper-scan-video-wrap{position:relative;background:#111;border-radius:8px;overflow:hidden;min-height:240px}
 .paper-scan-video{width:100%;max-height:52vh;display:block;background:#000;object-fit:contain}
 .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 10px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;line-height:1.4}
-.btn-paper-scan{width:100%;padding:18px 14px;border:none;border-radius:12px;background:#0277BD;color:#fff;font-size:17px;font-weight:800;line-height:1.35;cursor:pointer;font-family:inherit;box-shadow:0 3px 10px rgba(2,119,189,.4)}
-.btn-paper-scan:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
-.btn-paper-scan:active:not(:disabled){transform:scale(.98)}
+/* スキャンモード: ScanSnapを主役、カメラ／ファイルは補助 */
+.right-pane-scan{display:flex;flex-direction:column;gap:10px}
+.btn-scan-main{width:100%;min-height:56px;padding:16px 14px;border:none;border-radius:12px;background:#00897B;color:#fff;font-size:17px;font-weight:900;line-height:1.3;cursor:pointer;font-family:inherit;box-shadow:0 3px 12px rgba(0,137,123,.38);text-align:center}
+.btn-scan-main:active{transform:scale(.98)}
+.btn-scan-main small{display:block;font-size:12px;font-weight:600;opacity:.92;margin-top:4px}
+.btn-scan-sub{width:100%;min-height:44px;padding:11px 12px;border:1px solid #9fc4de;border-radius:10px;background:#fff;color:#1a4a62;font-size:14px;font-weight:800;line-height:1.3;cursor:pointer;font-family:inherit;text-align:center}
+.btn-scan-sub:disabled{opacity:.45;cursor:not-allowed}
+.btn-scan-sub:active:not(:disabled){background:#f0f7fc}
+.btn-scan-sub small{display:block;font-size:11px;font-weight:600;color:#5a7a90;margin-top:2px}
+.btn-scan-help{align-self:center;border:none;background:transparent;color:#1565c0;font-size:12px;font-weight:700;font-family:inherit;cursor:pointer;padding:6px 8px;text-decoration:underline;text-underline-offset:2px;min-height:36px}
+.btn-scan-help:active{opacity:.7}
+.btn-paper-scan,.btn-paper-scan-scanner{/* 旧クラス互換（カメラUI内などで参照されうる） */}
+.btn-paper-scan{width:100%;padding:18px 14px;border:none;border-radius:12px;background:#0277BD;color:#fff;font-size:17px;font-weight:800;line-height:1.35;cursor:pointer;font-family:inherit}
+.btn-paper-scan:disabled{opacity:.45;cursor:not-allowed}
 .btn-paper-scan small{display:block;font-size:12px;font-weight:600;opacity:.92;margin-top:4px}
-.btn-paper-scan-scanner{width:100%;margin-top:8px;padding:14px 14px;border:1px solid #00796B;border-radius:12px;background:#00897B;color:#fff;font-size:15px;font-weight:800;line-height:1.35;cursor:pointer;font-family:inherit;box-shadow:0 3px 10px rgba(0,137,123,.35)}
-.btn-paper-scan-scanner:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
-.btn-paper-scan-scanner:active:not(:disabled){transform:scale(.98)}
+.btn-paper-scan-scanner{width:100%;margin-top:8px;padding:14px 14px;border:1px solid #00796B;border-radius:12px;background:#00897B;color:#fff;font-size:15px;font-weight:800;line-height:1.35;cursor:pointer;font-family:inherit}
+.btn-paper-scan-scanner:disabled{opacity:.45;cursor:not-allowed}
 .btn-paper-scan-scanner small{display:block;font-size:11px;font-weight:600;opacity:.92;margin-top:4px}
 .paper-scan-btn-scanner{flex:0 0 auto;min-height:52px;padding:10px 12px;border:1px solid rgba(0,200,180,.55);border-radius:10px;background:rgba(0,137,123,.55);color:#fff;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;max-width:34vw;line-height:1.25}
 .app-update-banner{position:fixed;left:12px;right:12px;bottom:12px;z-index:10050;padding:14px 16px;border:none;border-radius:12px;background:#0b5cab;color:#fff;font-family:inherit;font-size:16px;font-weight:800;line-height:1.35;text-align:left;cursor:pointer;box-shadow:0 8px 28px rgba(11,92,171,.45);animation:appUpdatePulse 1.8s ease-in-out infinite}
@@ -518,7 +528,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261204-v112-te10-preview";
+const APP_BUILD = "20261204-v113-scansnap-primary";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -4020,7 +4030,7 @@ function renderShareDiagPanel() {
         <button type="button" class="btn btn-primary" id="share-diag-refresh" style="min-height:44px;font-weight:900">診断を再取得</button>
         ${hasWaiting ? `<button type="button" class="btn btn-primary" id="share-diag-activate-sw" style="min-height:44px;font-weight:900;background:#ed6c02">待機中SWを有効化して再読込</button>` : `<button type="button" class="btn btn-ghost" id="share-diag-activate-sw" style="min-height:40px;font-weight:800">SWを更新確認（業務データは残す）</button>`}
         <button type="button" class="btn btn-ghost" id="share-diag-retry-consume" style="min-height:40px;font-weight:800">共有Cacheを再取得</button>
-        <button type="button" class="btn btn-ghost" id="share-diag-pick-file" style="min-height:40px;font-weight:800">ファイルから読む（保険）</button>
+        <button type="button" class="btn btn-ghost" id="share-diag-pick-file" style="min-height:40px;font-weight:800">ファイルから読む</button>
         <button type="button" class="btn btn-ghost" id="share-diag-close">閉じる</button>
       </div>
     </div>
@@ -4584,17 +4594,17 @@ function renderScannerShareHelp() {
   return `
   <div class="paper-scan-overlay" id="scanner-share-help-overlay" style="z-index:12000">
     <div class="paper-scan-panel" role="dialog" aria-label="ScanSnapからの取り込み手順" style="max-width:440px">
-      <h3 style="font-size:17px;margin:0 0 8px">ScanSnapから取り込む（最短）</h3>
+      <h3 style="font-size:17px;margin:0 0 8px">ScanSnapの操作方法</h3>
       <ol style="margin:0 0 12px;padding-left:1.2em;font-size:13px;line-height:1.65;color:#234">
         <li><b>このアプリをホーム画面に追加済み</b>であること（共有一覧に出すため）</li>
         <li>一覧に「入出荷台帳」が無いときは、ホームのショートカットを<strong>削除→門番の台帳を開き直して再追加</strong></li>
         <li>ScanSnap Home でスキャン → <b>共有</b> → <b>入出荷台帳</b></li>
-        <li>共有に出ないときだけ Files で「アプリで開く」、または下の「スキャナー画像から読む」</li>
+        <li>共有に出ないときは「ファイルから読む」、または Files の「アプリで開く」</li>
       </ol>
-      <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">JPEG推奨。PDFでも可。カメラ枠は使いません。版 ${esc(APP_BUILD)}</p>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 12px;line-height:1.5">JPEG推奨。PDFでも可。版 ${esc(APP_BUILD)}</p>
       <div style="display:flex;flex-direction:column;gap:8px">
-        <button type="button" class="btn btn-primary" id="share-help-open-scansnap" style="min-height:48px;font-weight:900">① ScanSnap Home を開く</button>
-        <button type="button" class="btn btn-ghost" id="share-help-pick-file" style="min-height:44px;font-weight:800">② 代わりにファイルを選ぶ</button>
+        <button type="button" class="btn btn-primary" id="share-help-open-scansnap" style="min-height:48px;font-weight:900">ScanSnap Home を開く</button>
+        <button type="button" class="btn btn-ghost" id="share-help-pick-file" style="min-height:44px;font-weight:800">ファイルから読む</button>
         <button type="button" class="btn btn-ghost" id="share-help-open-diag" style="min-height:40px;font-weight:800">共有診断を見る</button>
         <button type="button" class="btn btn-ghost" id="share-help-close">閉じる</button>
       </div>
@@ -7017,14 +7027,11 @@ function render() {
           <div class="right-pane-body">
             ${state.tab === 0 && state.rightPaneMode === "scan" ? `
             <div class="right-pane-scan">
-              <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
-              <div style="margin-top:8px;padding:10px 10px 8px;border:1px solid #9fc4de;border-radius:10px;background:#f3f8ff">
-                <div style="font-size:12px;font-weight:900;color:#1565c0;margin-bottom:6px">スキャナー最短ルート</div>
-                <button type="button" class="btn btn-primary" id="btn-open-scansnap" style="width:100%;min-height:44px;font-weight:900;margin-bottom:6px">① ScanSnap Home を開く</button>
-                <button type="button" class="btn btn-ghost" id="btn-scanner-share-help" style="width:100%;min-height:40px;font-weight:800;margin-bottom:6px;color:#1a4a62;background:#fff">② 共有の受け取り手順</button>
-                <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="共有に出ないときの保険。JPEG/PDFを直接選びます" ${state.customer && !state.items.length ? "disabled" : ""} style="margin-top:0">③ ファイルから読む（保険）<small>共有に出ないとき／JPEG推奨</small></button>
-              </div>
-              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin-top:8px">読み取り後は「手入力」に切り替わり、テンキーで点数を直せます。</p>
+              <button type="button" class="btn-scan-main" id="btn-open-scansnap" title="ScanSnap Home を開きます。スキャン後に共有でこのアプリへ送ってください">ScanSnapで読む<small>ScanSnap Home を開く</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan" title="カメラで台帳を撮って点数を読み取ります（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>カメラで撮影<small>${state.customer ? "点数が自動で入ります" : "客先未選択でも撮影可"}</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan-scanner" title="端末内のJPEG/PDFを選んで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>ファイルから読む<small>JPEG推奨</small></button>
+              <button type="button" class="btn-scan-help" id="btn-scanner-share-help">操作方法を見る</button>
+              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin:0">読み取り後は「手入力」に切り替わり、テンキーで点数を直せます。</p>
             </div>` : `
             <div class="right-pane-manual">
               <div class="numpad-target">${numpadHint}</div>
