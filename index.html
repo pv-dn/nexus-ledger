@@ -16,10 +16,14 @@
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html{font-size:calc(16px * var(--ui-scale, 1));height:100%}
-body{font-family:"Noto Sans JP",-apple-system,sans-serif;background:#f4f3ef;color:#1a1a2e;height:100%;overflow:hidden}
-#root{height:100%}
+body{font-family:"Noto Sans JP",-apple-system,sans-serif;background:#d8d6d0;color:#1a1a2e;height:100%;overflow:hidden;display:flex;justify-content:center;align-items:stretch}
+#root{height:100%;width:100%;max-width:var(--layout-max-w, 1280px);display:flex;justify-content:center}
 .hidden{display:none!important}
-.app{max-width:none;width:100%;height:100%;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}
+.app{max-width:var(--layout-max-w, 1280px);width:100%;height:100%;margin:0 auto;display:flex;flex-direction:column;overflow:hidden;background:#f4f3ef}
+/* TE10D1M64 相当（横向き CSS 1280×800）確認枠。PCでも同じ操作面を再現 */
+html.tablet-preview-mode body{align-items:center;overflow:auto;padding:16px;box-sizing:border-box}
+html.tablet-preview-mode #root{width:1280px;height:800px;max-width:1280px;flex:0 0 auto}
+html.tablet-preview-mode .app{width:1280px;height:800px;max-width:1280px;box-shadow:0 0 0 3px #0288D1,0 16px 48px rgba(0,0,0,.28);border-radius:10px}
 .demo-banner{background:#b45309;color:#fff;text-align:center;padding:8px 12px;font-size:13px;font-weight:700;letter-spacing:.02em;flex-shrink:0}
 .header{background:#0288D1;color:#fff;padding:calc(8px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;z-index:30}
 .header-brand{flex-shrink:0;min-width:0}
@@ -39,6 +43,7 @@ body{font-family:"Noto Sans JP",-apple-system,sans-serif;background:#f4f3ef;colo
 .btn-zoom{min-width:34px;padding:5px 8px;font-size:18px;line-height:1;font-weight:700}
 .btn-fit{min-width:auto;padding:5px 10px;font-size:12px;font-weight:700;white-space:nowrap}
 .btn-fit.active{background:#fff;color:#0288D1}
+.header-actions .btn-ghost.active{background:#fff;color:#0288D1}
 .zoom-label{font-size:11px;min-width:38px;text-align:center;opacity:.9}
 .col-mode-controls{display:flex;align-items:center;gap:2px}
 .btn-col-mode{min-width:auto;padding:5px 10px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -102,7 +107,12 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .list-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1fr);align-items:center;gap:calc(10px * var(--iz));width:100%;box-sizing:border-box;padding:0 calc(5px * var(--iz)) calc(3px * var(--iz));font-size:calc(13px * var(--iz));font-weight:700;color:#888;text-align:center;line-height:1.2}
 .list-head span:first-child{text-align:left;padding-left:0;min-width:0}
 .list-head span:not(:first-child){width:calc(72px * var(--iz))}
-.numpad-wrap{width:var(--numpad-w, 280px);flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden}
+.numpad-wrap{width:var(--numpad-w, 280px);flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden;min-height:0}
+.right-pane-mode-toggle{display:flex;flex-shrink:0;gap:4px;padding:3px;border-radius:10px;background:#e8eef3;border:1px solid #c5d6e4}
+.right-pane-mode-btn{flex:1;min-height:42px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 6px}
+.right-pane-mode-btn.active{background:#0288D1;color:#fff;box-shadow:0 1px 4px rgba(2,136,209,.35)}
+.right-pane-body{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale, 1))}
+.right-pane-footer{flex-shrink:0;display:flex;flex-direction:column;gap:8px}
 .sidebar-actions{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
 .sidebar-actions .btn{width:100%;padding:calc(11px * var(--ui-scale, 1));font-size:calc(13px * var(--ui-scale, 1))}
 .btn-memo{background:#f0ebff;color:#5b4b8a;border:none}
@@ -111,22 +121,21 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .btn-issue:disabled{opacity:.72;cursor:not-allowed}
 .numpad-target{font-size:calc(12px * var(--ui-scale, 1));color:#666;text-align:center;line-height:1.5;min-height:calc(32px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numpad-target strong{color:#1a1a2e}
-.numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(7px * var(--ui-scale, 1))}
+.numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(7px * var(--ui-scale, 1));flex-shrink:0}
 .numpad-wrap.disabled .nk{opacity:.45}
 .numpad-wrap.disabled .nk:active{background:#f4f3ef}
 .nk{border:none;border-radius:10px;padding:calc(14px * var(--ui-scale, 1)) 0;font-size:calc(22px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;background:#f4f3ef;color:#1a1a2e}
 .nk:active{background:#e0ddd5}
 .nk.del{background:#fff3e0;color:#c62828}
 .nk.enter{background:#1a1a2e;color:#e8d5b7;grid-column:span 2}
-/* 縦置きのときだけテンキーを下へ。横置きは常に左右分割 */
+/* 設計基準は横向き左右分割。狭い縦向きだけ下配置（確認モード中は強制左右） */
 @media (max-width:900px) and (orientation: portrait){
-  .workspace{flex-direction:column}
-  .main{flex:1;min-height:0}
-  .numpad-wrap{width:100%;flex-shrink:0;border-left:none;border-top:2px solid #1a1a2e;padding:12px;align-self:auto}
-  .nk{padding:14px 0;font-size:20px}
+  html:not(.tablet-preview-mode) .workspace{flex-direction:column}
+  html:not(.tablet-preview-mode) .main{flex:1;min-height:0}
+  html:not(.tablet-preview-mode) .numpad-wrap{width:100%;flex-shrink:0;border-left:none;border-top:2px solid #1a1a2e;padding:12px;align-self:auto;max-height:48vh}
+  html:not(.tablet-preview-mode) .nk{padding:14px 0;font-size:20px}
 }
 @media (orientation: landscape){
-  .app{max-width:none}
   .input-fixed{margin-bottom:6px}
   .sync-note{display:none}
 }
@@ -495,7 +504,11 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261203-v110-share-fname";
+const APP_BUILD = "20261204-v111-right-pane-mode";
+/** アイリス TE10D1M64 横向きの CSS 表示領域の目安（実機は端末バー等で前後する） */
+const TABLET_PREVIEW_CSS = { w: 1280, h: 800, label: "TE10D1M64相当 1280×800" };
+const RIGHT_PANE_MODE_KEY = "lg_right_pane_mode_v1";
+const TABLET_PREVIEW_KEY = "lg_tablet_preview_v1";
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
@@ -1661,20 +1674,65 @@ function setItemZoom(next, { persist = true } = {}) {
 }
 
 function isLandscape() {
+  if (typeof state !== "undefined" && state && state.tabletPreview) return true;
   return window.matchMedia("(orientation: landscape)").matches || window.innerWidth > window.innerHeight;
 }
 
+function loadRightPaneMode() {
+  try {
+    const v = localStorage.getItem(RIGHT_PANE_MODE_KEY);
+    if (v === "scan" || v === "manual") return v;
+  } catch {}
+  return "manual";
+}
+
+function setRightPaneMode(mode, persist = true) {
+  state.rightPaneMode = mode === "scan" ? "scan" : "manual";
+  if (persist) {
+    try { localStorage.setItem(RIGHT_PANE_MODE_KEY, state.rightPaneMode); } catch {}
+  }
+}
+
+function loadTabletPreview() {
+  try {
+    if (new URLSearchParams(location.search).get("tabletPreview") === "1") return true;
+    return localStorage.getItem(TABLET_PREVIEW_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setTabletPreview(on, persist = true) {
+  state.tabletPreview = !!on;
+  document.documentElement.classList.toggle("tablet-preview-mode", state.tabletPreview);
+  if (persist) {
+    try { localStorage.setItem(TABLET_PREVIEW_KEY, state.tabletPreview ? "1" : "0"); } catch {}
+  }
+  applyDeviceLayout();
+}
+
+function layoutViewportSize() {
+  if (typeof state !== "undefined" && state && state.tabletPreview) {
+    return { w: TABLET_PREVIEW_CSS.w, h: TABLET_PREVIEW_CSS.h };
+  }
+  return { w: window.innerWidth || 1, h: window.innerHeight || 1 };
+}
+
 function applyDeviceLayout() {
-  const w = window.innerWidth || 1;
-  const h = window.innerHeight || 1;
+  const { w, h } = layoutViewportSize();
   const shortSide = Math.min(w, h);
   const longSide = Math.max(w, h);
+  // PCでも超広域に広げず、タブレット横向き相当の幅を設計上限にする
+  const designLong = Math.min(longSide, TABLET_PREVIEW_CSS.w);
   let scale = shortSide / 800;
   scale = Math.max(0.82, Math.min(1.15, Math.round(scale * 100) / 100));
-  let numpadW = Math.round(Math.min(320, Math.max(220, longSide * 0.22)));
+  let numpadW = Math.round(Math.min(300, Math.max(220, designLong * 0.22)));
   if (!isLandscape()) numpadW = Math.min(w, 360);
   document.documentElement.style.setProperty("--ui-scale", String(scale));
   document.documentElement.style.setProperty("--numpad-w", `${numpadW}px`);
+  document.documentElement.style.setProperty("--layout-max-w", `${TABLET_PREVIEW_CSS.w}px`);
+  const previewOn = typeof state !== "undefined" && state && state.tabletPreview;
+  document.documentElement.classList.toggle("tablet-preview-mode", !!previewOn);
 }
 
 window.addEventListener("resize", () => {
@@ -1734,8 +1792,11 @@ const state = {
   paperScan: null, // { busy, progress, imageUrl, rows:[{name,qty,raw}] }
   updateReady: false, // 新しい版のSWが待ち → バナー表示
   scannerShareHelp: false, // ScanSnap共有の手順パネル
-  shareDiag: null // 共有経路の段階診断（OCRには使わない）
+  shareDiag: null, // 共有経路の段階診断（OCRには使わない）
+  rightPaneMode: loadRightPaneMode(), // "scan" | "manual" — 表示のみ。入力データは別state
+  tabletPreview: loadTabletPreview() // PCで TE10 相当枠を再現
 };
+setTabletPreview(state.tabletPreview, false);
 
 const PHOTO_MEMO_MAX = 3;
 const PHOTO_MAX_EDGE = 960;
@@ -4299,6 +4360,8 @@ function applyPaperScanToItems() {
   closePaperScan();
   state.focus = null;
   state.buffer = "";
+  // OCR数量反映後は点数修正しやすいよう手入力（テンキー）へ。共有/OCRロジック自体は不変
+  if (filled > 0) setRightPaneMode("manual");
   render();
   toast(filled
     ? `点数を ${filled} 件入れました。確認して保存してください${fromScanner ? "（続けて次のスキャナー画像を選べます）" : ""}`
@@ -6791,42 +6854,54 @@ function render() {
           </div>
           ${state.tab === 0 ? `<button type="button" class="btn btn-primary" id="btn-save" style="padding:7px 14px">完了して保存</button>` : ""}
           <a class="btn btn-ghost" id="btn-guide" href="./guide.html" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">ガイド</a>
+          <button type="button" class="btn btn-ghost${state.tabletPreview ? " active" : ""}" id="btn-tablet-preview" title="TE10D1M64相当（CSS 1280×800）で表示確認" style="font-size:11px;font-weight:800;padding:5px 8px">${state.tabletPreview ? "TE10確認中" : "TE10確認"}</button>
           <button type="button" class="btn btn-ghost install-btn hidden" id="btn-install">インストール</button>
           ${(USE_LOCAL_DEMO && state.demoMode) || (SKIP_LOGIN && !IS_DEMO) ? "" : `<button class="btn btn-ghost" id="btn-logout">${state.demoMode ? "終了" : "業務終了"}</button>`}
         </div>
       </header>
+      ${state.tabletPreview ? `<div class="demo-banner" style="background:#0b5cab">📐 ${esc(TABLET_PREVIEW_CSS.label)} 確認モード（PCでもタブレット横向きと同じ枠）。解除は右上「TE10確認中」</div>` : ""}
       <div class="workspace">
         <main class="main">
           ${state.loading ? `<div class="empty">読込中…</div>` : state.tab === 0 ? renderInputTab() : `<div class="main-scroll">${state.tab === 1 ? renderHistoryTab() : renderMasterTab()}</div>`}
         </main>
-        <aside class="numpad-wrap${showNumpad ? "" : " hidden"}${state.focus ? "" : " disabled"}" aria-label="テンキー">
+        <aside class="numpad-wrap${showNumpad ? "" : " hidden"}${state.focus || state.rightPaneMode === "scan" ? "" : " disabled"}" aria-label="右操作ペイン">
           ${state.tab === 0 ? `
-          <div style="flex-shrink:0;margin-bottom:8px">
-            <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
-            <div style="margin-top:8px;padding:10px 10px 8px;border:1px solid #9fc4de;border-radius:10px;background:#f3f8ff">
-              <div style="font-size:12px;font-weight:900;color:#1565c0;margin-bottom:6px">スキャナー最短ルート</div>
-              <button type="button" class="btn btn-primary" id="btn-open-scansnap" style="width:100%;min-height:44px;font-weight:900;margin-bottom:6px">① ScanSnap Home を開く</button>
-              <button type="button" class="btn btn-ghost" id="btn-scanner-share-help" style="width:100%;min-height:40px;font-weight:800;margin-bottom:6px">② 共有の受け取り手順</button>
-              <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="共有に出ないときの保険。JPEG/PDFを直接選びます" ${state.customer && !state.items.length ? "disabled" : ""} style="margin-top:0">③ ファイルから読む（保険）<small>共有に出ないとき／JPEG推奨</small></button>
-            </div>
-            <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
-            <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
+          <div class="right-pane-mode-toggle" role="tablist" aria-label="スキャンと手入力の切替">
+            <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "scan" ? " active" : ""}" id="btn-right-mode-scan" role="tab" aria-selected="${state.rightPaneMode === "scan" ? "true" : "false"}">スキャン</button>
+            <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "manual" ? " active" : ""}" id="btn-right-mode-manual" role="tab" aria-selected="${state.rightPaneMode === "manual" ? "true" : "false"}">手入力</button>
           </div>` : ""}
           <div class="sidebar-actions">
             <button type="button" class="btn btn-issue" id="btn-issue">伝票を発行</button>
           </div>
-          <div class="numpad-target">${numpadHint}</div>
-          <div class="numpad">
-            ${["7","8","9","4","5","6","1","2","3"].map(n => `<button type="button" class="nk" data-k="${n}">${n}</button>`).join("")}
-            <button type="button" class="nk del" data-k="del">DEL</button>
-            <button type="button" class="nk" data-k="0">0</button>
-            <button type="button" class="nk enter" data-k="enter">ENTER</button>
+          <div class="right-pane-body">
+            ${state.tab === 0 && state.rightPaneMode === "scan" ? `
+            <div class="right-pane-scan">
+              <button type="button" class="btn-paper-scan" id="btn-paper-scan" title="手書き台帳をカメラで撮って、点数を自動入力します（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>📷 手書き台帳を撮る<small>${state.customer ? "点数が自動で入ります（あとで確認）" : "客先未選択でも撮影できます"}</small></button>
+              <div style="margin-top:8px;padding:10px 10px 8px;border:1px solid #9fc4de;border-radius:10px;background:#f3f8ff">
+                <div style="font-size:12px;font-weight:900;color:#1565c0;margin-bottom:6px">スキャナー最短ルート</div>
+                <button type="button" class="btn btn-primary" id="btn-open-scansnap" style="width:100%;min-height:44px;font-weight:900;margin-bottom:6px">① ScanSnap Home を開く</button>
+                <button type="button" class="btn btn-ghost" id="btn-scanner-share-help" style="width:100%;min-height:40px;font-weight:800;margin-bottom:6px;color:#1a4a62;background:#fff">② 共有の受け取り手順</button>
+                <button type="button" class="btn-paper-scan-scanner" id="btn-paper-scan-scanner" title="共有に出ないときの保険。JPEG/PDFを直接選びます" ${state.customer && !state.items.length ? "disabled" : ""} style="margin-top:0">③ ファイルから読む（保険）<small>共有に出ないとき／JPEG推奨</small></button>
+              </div>
+              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin-top:8px">読み取り後は「手入力」に切り替わり、テンキーで点数を直せます。</p>
+            </div>` : `
+            <div class="right-pane-manual">
+              <div class="numpad-target">${numpadHint}</div>
+              <div class="numpad">
+                ${["7","8","9","4","5","6","1","2","3"].map(n => `<button type="button" class="nk" data-k="${n}">${n}</button>`).join("")}
+                <button type="button" class="nk del" data-k="del">DEL</button>
+                <button type="button" class="nk" data-k="0">0</button>
+                <button type="button" class="nk enter" data-k="enter">ENTER</button>
+              </div>
+            </div>`}
           </div>
           ${state.tab === 0 ? `
-          <div style="margin-top:8px;flex-shrink:0;display:flex;flex-direction:column;gap:8px">
+          <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
+          <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
+          <div class="right-pane-footer">
             <button type="button" class="item-add-btn" id="btn-item-add" ${state.customer ? "" : "disabled"}>＋ 品目を追加</button>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn btn-ghost" id="btn-photo-memo" title="${state.customer ? "この客先の写真メモ" : "写真メモ（客先はあとで紐づけ）"}" aria-label="写真メモ" style="padding:6px 10px;font-size:16px;min-width:40px;opacity:.75">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
+              <button type="button" class="btn btn-ghost" id="btn-photo-memo" title="${state.customer ? "この客先の写真メモ" : "写真メモ（客先はあとで紐づけ）"}" aria-label="写真メモ" style="padding:6px 10px;font-size:16px;min-width:40px;opacity:.75;color:#1a4a62;background:#eef3f8">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
               <input type="file" id="photo-memo-input" accept="image/*" capture="environment" style="display:none">
               <div class="photo-memo-thumbs">${currentPhotoMemos().map(p => `
                 <div class="photo-memo-thumb" style="width:40px;height:40px">
@@ -7013,6 +7088,28 @@ function render() {
   if (saveBtn) saveBtn.onclick = saveLedger;
   if (issueBtn) {
     issueBtn.onclick = () => { issueToSlip(); };
+  }
+
+  const modeScanBtn = document.getElementById("btn-right-mode-scan");
+  const modeManualBtn = document.getElementById("btn-right-mode-manual");
+  if (modeScanBtn) {
+    modeScanBtn.onclick = () => {
+      setRightPaneMode("scan");
+      render();
+    };
+  }
+  if (modeManualBtn) {
+    modeManualBtn.onclick = () => {
+      setRightPaneMode("manual");
+      render();
+    };
+  }
+  const tabletPreviewBtn = document.getElementById("btn-tablet-preview");
+  if (tabletPreviewBtn) {
+    tabletPreviewBtn.onclick = () => {
+      setTabletPreview(!state.tabletPreview);
+      render();
+    };
   }
 
   const paperScanBtn = document.getElementById("btn-paper-scan");
