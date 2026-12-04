@@ -3,8 +3,8 @@ Thumbs.db
 *.log
 node_modules/
 package-lock.json
-package.json
 scripts/trial-certs/
 local-fixtures/
+_probe_shots/
 *.pfx
 *.pem

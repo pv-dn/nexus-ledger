@@ -20,10 +20,20 @@ body{font-family:"Noto Sans JP",-apple-system,sans-serif;background:#d8d6d0;colo
 #root{height:100%;width:100%;max-width:var(--layout-max-w, 1280px);display:flex;justify-content:center}
 .hidden{display:none!important}
 .app{max-width:var(--layout-max-w, 1280px);width:100%;height:100%;margin:0 auto;display:flex;flex-direction:column;overflow:hidden;background:#f4f3ef}
-/* TE10D1M64 相当（横向き CSS 1280×800）確認枠。PCでも同じ操作面を再現 */
-html.tablet-preview-mode body{align-items:center;overflow:auto;padding:16px;box-sizing:border-box}
-html.tablet-preview-mode #root{width:1280px;height:800px;max-width:1280px;flex:0 0 auto}
-html.tablet-preview-mode .app{width:1280px;height:800px;max-width:1280px;box-shadow:0 0 0 3px #0288D1,0 16px 48px rgba(0,0,0,.28);border-radius:10px}
+/* TE10確認: CSS変数で実レイアウト領域を固定（見た目の縮小ではない） */
+html.tablet-preview-mode{--te10-preview-w:1280px;--te10-preview-h:720px}
+html.tablet-preview-mode body{align-items:flex-start;justify-content:center;overflow:auto;padding:12px;padding-top:calc(12px + var(--te10-chrome-h, 56px));box-sizing:border-box;background:#2a2a32}
+html.tablet-preview-mode #root{width:var(--te10-preview-w);height:var(--te10-preview-h);max-width:var(--te10-preview-w);flex:0 0 auto}
+html.tablet-preview-mode .app{width:100%;height:100%;max-width:none;box-shadow:0 0 0 3px #0288D1,0 16px 48px rgba(0,0,0,.35);border-radius:10px}
+#te10-chrome{display:none;position:fixed;top:0;left:0;right:0;z-index:10000;background:#0b5cab;color:#fff;font-family:inherit;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+html.tablet-preview-mode #te10-chrome{display:block}
+.te10-chrome-inner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;max-width:1400px;margin:0 auto}
+.te10-chrome-title{font-size:12px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
+.te10-chrome-profiles{display:flex;gap:4px;flex-wrap:wrap}
+.te10-chrome-profiles button,.te10-chrome-exit{border:none;border-radius:8px;padding:8px 12px;min-height:40px;font-size:12px;font-weight:800;font-family:inherit;cursor:pointer;background:rgba(255,255,255,.18);color:#fff}
+.te10-chrome-profiles button.active{background:#fff;color:#0b5cab}
+.te10-chrome-exit{background:#e8d5b7;color:#1a1a2e;margin-left:auto}
+.te10-chrome-metrics{font-size:11px;font-weight:600;opacity:.95;line-height:1.35;flex:1 1 220px;min-width:0}
 .demo-banner{background:#b45309;color:#fff;text-align:center;padding:8px 12px;font-size:13px;font-weight:700;letter-spacing:.02em;flex-shrink:0}
 .header{background:#0288D1;color:#fff;padding:calc(8px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;z-index:30}
 .header-brand{flex-shrink:0;min-width:0}
@@ -36,7 +46,7 @@ html.tablet-preview-mode .app{width:1280px;height:800px;max-width:1280px;box-sha
 .pc-link-badge.demo{background:rgba(255,255,255,.18)}
 .pc-link-badge.demo::before{background:#ffe082;box-shadow:0 0 0 2px rgba(255,224,130,.35)}
 .header-tabs{display:flex;align-items:center;gap:4px;flex:1;min-width:0;justify-content:center}
-.header-tab{border:none;border-radius:8px;padding:calc(8px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));background:rgba(255,255,255,.22);color:#fff;font-size:calc(13px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
+.header-tab{border:none;border-radius:8px;padding:calc(8px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));min-height:44px;background:rgba(255,255,255,.22);color:#fff;font-size:calc(13px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
 .header-tab.active{background:#fff;color:#0288D1}
 .header-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
 .zoom-controls{display:flex;align-items:center;gap:2px}
@@ -109,14 +119,14 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .list-head span:not(:first-child){width:calc(72px * var(--iz))}
 .numpad-wrap{width:var(--numpad-w, 280px);flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden;min-height:0}
 .right-pane-mode-toggle{display:flex;flex-shrink:0;gap:4px;padding:3px;border-radius:10px;background:#e8eef3;border:1px solid #c5d6e4}
-.right-pane-mode-btn{flex:1;min-height:42px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 6px}
+.right-pane-mode-btn{flex:1;min-height:48px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 6px}
 .right-pane-mode-btn.active{background:#0288D1;color:#fff;box-shadow:0 1px 4px rgba(2,136,209,.35)}
 .right-pane-body{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale, 1))}
 .right-pane-footer{flex-shrink:0;display:flex;flex-direction:column;gap:8px}
 .sidebar-actions{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
-.sidebar-actions .btn{width:100%;padding:calc(11px * var(--ui-scale, 1));font-size:calc(13px * var(--ui-scale, 1))}
+.sidebar-actions .btn{width:100%;padding:calc(11px * var(--ui-scale, 1));font-size:calc(13px * var(--ui-scale, 1));min-height:48px}
 .btn-memo{background:#f0ebff;color:#5b4b8a;border:none}
-.btn-issue{background:#1a4a62;color:#fff;border:none;position:relative}
+.btn-issue{background:#1a4a62;color:#fff;border:none;position:relative;min-height:48px}
 .btn-issue .soon{display:block;font-size:calc(10px * var(--ui-scale, 1));font-weight:600;opacity:.85;margin-top:2px;letter-spacing:.02em}
 .btn-issue:disabled{opacity:.72;cursor:not-allowed}
 .numpad-target{font-size:calc(12px * var(--ui-scale, 1));color:#666;text-align:center;line-height:1.5;min-height:calc(32px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:center;flex-shrink:0}
@@ -124,7 +134,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(7px * var(--ui-scale, 1));flex-shrink:0}
 .numpad-wrap.disabled .nk{opacity:.45}
 .numpad-wrap.disabled .nk:active{background:#f4f3ef}
-.nk{border:none;border-radius:10px;padding:calc(14px * var(--ui-scale, 1)) 0;font-size:calc(22px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;background:#f4f3ef;color:#1a1a2e}
+.nk{border:none;border-radius:10px;padding:calc(14px * var(--ui-scale, 1)) 0;min-height:48px;font-size:calc(22px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;background:#f4f3ef;color:#1a1a2e}
 .nk:active{background:#e0ddd5}
 .nk.del{background:#fff3e0;color:#c62828}
 .nk.enter{background:#1a1a2e;color:#e8d5b7;grid-column:span 2}
@@ -287,7 +297,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .master-form-search-list{display:flex;flex-direction:column;gap:6px;max-height:28vh;overflow:auto;margin:0 0 12px}
 .master-form-actions{display:flex;gap:8px;margin-top:6px}
 .master-form-actions .btn{flex:1;padding:12px}
-.item-add-btn{width:100%;padding:calc(11px * var(--ui-scale, 1));border:1px dashed #5b9bd5;border-radius:8px;background:#f0f7fc;font-size:calc(13px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;color:#0288D1}
+.item-add-btn{width:100%;padding:calc(11px * var(--ui-scale, 1));min-height:44px;border:1px dashed #5b9bd5;border-radius:8px;background:#f0f7fc;font-size:calc(13px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;color:#0288D1}
 .item-add-btn:disabled{opacity:.4;cursor:not-allowed}
 .sidebar-actions .item-add-btn{margin-top:2px}
 .item-add-panel{background:#fff;border-radius:16px;width:100%;max-width:520px;max-height:85vh;overflow:auto;padding:20px}
@@ -304,6 +314,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 </style>
 </head>
 <body>
+<div id="te10-chrome" aria-live="polite"></div>
 <div id="root"><div class="login-wrap"><div class="login-card"><h1>入出荷台帳</h1><p>読込中…</p></div></div></div>
 <script src="./paper-warp.js"></script>
 <script src="./paper-scanner.js"></script>
@@ -327,6 +338,9 @@ const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
 });
 const auth = getAuth(app);
+
+/** モジュール先頭で宣言（TDZ回避。applyDeviceLayout 等が初期化前に参照しうる） */
+let state;
 
 const SESSION_DAY_KEY = "lg_sessionDay";
 const HISTORY_MONTHS = 2;
@@ -504,11 +518,31 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261204-v111-right-pane-mode";
-/** アイリス TE10D1M64 横向きの CSS 表示領域の目安（実機は端末バー等で前後する） */
-const TABLET_PREVIEW_CSS = { w: 1280, h: 800, label: "TE10D1M64相当 1280×800" };
+const APP_BUILD = "20261204-v112-te10-preview";
+/**
+ * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
+ * provisional: true のあいだは購入判断用の仮値。
+ */
+const TABLET_DESIGN_BASELINE = {
+  device: "TE10D1M64",
+  physicalPx: { w: 1280, h: 800 },
+  provisional: true,
+  profiles: {
+    ideal: { w: 1280, h: 800, label: "理想 1280×800" },
+    typical: { w: 1280, h: 720, label: "常用 1280×720" },
+    strict: { w: 1280, h: 640, label: "厳しめ 1280×640" },
+  },
+  defaultProfile: "typical",
+};
+/** @deprecated 互換: 上限幅参照用。新規は TABLET_DESIGN_BASELINE を使う */
+const TABLET_PREVIEW_CSS = {
+  w: TABLET_DESIGN_BASELINE.physicalPx.w,
+  h: TABLET_DESIGN_BASELINE.physicalPx.h,
+  label: `${TABLET_DESIGN_BASELINE.device}相当`,
+};
 const RIGHT_PANE_MODE_KEY = "lg_right_pane_mode_v1";
 const TABLET_PREVIEW_KEY = "lg_tablet_preview_v1";
+const TABLET_PREVIEW_PROFILES = ["ideal", "typical", "strict"];
 const SCANNER_OCR_MAX_EDGE = 2200;
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const PENDING_SHARE_KEY = "lg_pending_share_scan";
@@ -1674,7 +1708,7 @@ function setItemZoom(next, { persist = true } = {}) {
 }
 
 function isLandscape() {
-  if (typeof state !== "undefined" && state && state.tabletPreview) return true;
+  if (state && state.tabletPreviewProfile) return true;
   return window.matchMedia("(orientation: landscape)").matches || window.innerWidth > window.innerHeight;
 }
 
@@ -1693,27 +1727,126 @@ function setRightPaneMode(mode, persist = true) {
   }
 }
 
-function loadTabletPreview() {
+function normalizeTabletPreviewProfile(raw) {
+  if (raw === "1") return TABLET_DESIGN_BASELINE.defaultProfile;
+  if (TABLET_PREVIEW_PROFILES.includes(raw)) return raw;
+  return null;
+}
+
+function loadTabletPreviewProfile() {
   try {
-    if (new URLSearchParams(location.search).get("tabletPreview") === "1") return true;
-    return localStorage.getItem(TABLET_PREVIEW_KEY) === "1";
+    const q = new URLSearchParams(location.search).get("tabletPreview");
+    if (q === "0") return null;
+    const fromQuery = normalizeTabletPreviewProfile(q);
+    if (fromQuery) return fromQuery;
+    return normalizeTabletPreviewProfile(localStorage.getItem(TABLET_PREVIEW_KEY));
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** 互換: true/false → 常用プロファイル or 解除 */
+function loadTabletPreview() {
+  return !!loadTabletPreviewProfile();
+}
+
+function getTabletPreviewSize(profile) {
+  const raw = profile != null ? profile : (state ? state.tabletPreviewProfile : null);
+  const key = normalizeTabletPreviewProfile(raw) || TABLET_DESIGN_BASELINE.defaultProfile;
+  const p = TABLET_DESIGN_BASELINE.profiles[key];
+  return { w: p.w, h: p.h, key, label: p.label };
 }
 
 function setTabletPreview(on, persist = true) {
-  state.tabletPreview = !!on;
-  document.documentElement.classList.toggle("tablet-preview-mode", state.tabletPreview);
+  if (on) {
+    setTabletPreviewProfile(state.tabletPreviewProfile || TABLET_DESIGN_BASELINE.defaultProfile, persist);
+  } else {
+    setTabletPreviewProfile(null, persist);
+  }
+}
+
+function setTabletPreviewProfile(profile, persist = true) {
+  const next = profile == null ? null : normalizeTabletPreviewProfile(profile) || TABLET_DESIGN_BASELINE.defaultProfile;
+  state.tabletPreviewProfile = next;
+  state.tabletPreview = !!next;
+  document.documentElement.classList.toggle("tablet-preview-mode", !!next);
   if (persist) {
-    try { localStorage.setItem(TABLET_PREVIEW_KEY, state.tabletPreview ? "1" : "0"); } catch {}
+    try { localStorage.setItem(TABLET_PREVIEW_KEY, next || "0"); } catch {}
   }
   applyDeviceLayout();
+  renderTe10Chrome();
+}
+
+function measureTe10PreviewBox() {
+  const root = document.getElementById("root");
+  const app = document.querySelector(".app");
+  const rootR = root ? root.getBoundingClientRect() : null;
+  const appR = app ? app.getBoundingClientRect() : null;
+  return {
+    root: rootR ? { w: Math.round(rootR.width), h: Math.round(rootR.height) } : null,
+    app: appR ? { w: Math.round(appR.width), h: Math.round(appR.height) } : null,
+    host: { w: window.innerWidth || 0, h: window.innerHeight || 0 },
+    dpr: window.devicePixelRatio || 1,
+  };
+}
+
+function renderTe10Chrome() {
+  const el = document.getElementById("te10-chrome");
+  if (!el) return;
+  const profile = state ? state.tabletPreviewProfile : null;
+  if (!profile) {
+    el.innerHTML = "";
+    document.documentElement.style.setProperty("--te10-chrome-h", "0px");
+    return;
+  }
+  const size = getTabletPreviewSize(profile);
+  const m = measureTe10PreviewBox();
+  const provisional = TABLET_DESIGN_BASELINE.provisional ? "仮基準" : "実測基準";
+  const rootTxt = m.root ? `${m.root.w}×${m.root.h}` : "—";
+  const appTxt = m.app ? `${m.app.w}×${m.app.h}` : "—";
+  el.innerHTML = `
+    <div class="te10-chrome-inner">
+      <div class="te10-chrome-title">TE10確認 · ${esc(TABLET_DESIGN_BASELINE.device)}（${provisional}）</div>
+      <div class="te10-chrome-profiles" role="group" aria-label="表示領域プロファイル">
+        ${TABLET_PREVIEW_PROFILES.map((k) => {
+          const p = TABLET_DESIGN_BASELINE.profiles[k];
+          return `<button type="button" data-te10-profile="${k}" class="${k === profile ? "active" : ""}" title="${esc(p.label)}">${p.h}</button>`;
+        }).join("")}
+      </div>
+      <div class="te10-chrome-metrics">
+        設計 <strong>${size.w}×${size.h}</strong>
+        · #root実測 <strong>${rootTxt}</strong>
+        · .app実測 <strong>${appTxt}</strong>
+        · ホスト窓 ${m.host.w}×${m.host.h}
+        · DPR ${Number(m.dpr).toFixed(2)}
+      </div>
+      <button type="button" class="te10-chrome-exit" id="btn-te10-exit">通常表示</button>
+    </div>`;
+  requestAnimationFrame(() => {
+    const h = el.getBoundingClientRect().height || 56;
+    document.documentElement.style.setProperty("--te10-chrome-h", `${Math.round(h)}px`);
+    el.querySelectorAll("[data-te10-profile]").forEach((btn) => {
+      btn.onclick = () => {
+        setTabletPreviewProfile(btn.getAttribute("data-te10-profile"));
+        if (typeof render === "function" && isActiveSession()) render();
+        else renderTe10Chrome();
+      };
+    });
+    const exitBtn = document.getElementById("btn-te10-exit");
+    if (exitBtn) {
+      exitBtn.onclick = () => {
+        setTabletPreviewProfile(null);
+        if (typeof render === "function" && isActiveSession()) render();
+        else renderTe10Chrome();
+      };
+    }
+  });
 }
 
 function layoutViewportSize() {
-  if (typeof state !== "undefined" && state && state.tabletPreview) {
-    return { w: TABLET_PREVIEW_CSS.w, h: TABLET_PREVIEW_CSS.h };
+  if (state && state.tabletPreviewProfile) {
+    const s = getTabletPreviewSize(state.tabletPreviewProfile);
+    return { w: s.w, h: s.h };
   }
   return { w: window.innerWidth || 1, h: window.innerHeight || 1 };
 }
@@ -1723,16 +1856,24 @@ function applyDeviceLayout() {
   const shortSide = Math.min(w, h);
   const longSide = Math.max(w, h);
   // PCでも超広域に広げず、タブレット横向き相当の幅を設計上限にする
-  const designLong = Math.min(longSide, TABLET_PREVIEW_CSS.w);
+  const designLong = Math.min(longSide, TABLET_DESIGN_BASELINE.physicalPx.w);
   let scale = shortSide / 800;
   scale = Math.max(0.82, Math.min(1.15, Math.round(scale * 100) / 100));
   let numpadW = Math.round(Math.min(300, Math.max(220, designLong * 0.22)));
   if (!isLandscape()) numpadW = Math.min(w, 360);
   document.documentElement.style.setProperty("--ui-scale", String(scale));
   document.documentElement.style.setProperty("--numpad-w", `${numpadW}px`);
-  document.documentElement.style.setProperty("--layout-max-w", `${TABLET_PREVIEW_CSS.w}px`);
-  const previewOn = typeof state !== "undefined" && state && state.tabletPreview;
-  document.documentElement.classList.toggle("tablet-preview-mode", !!previewOn);
+  document.documentElement.style.setProperty("--layout-max-w", `${TABLET_DESIGN_BASELINE.physicalPx.w}px`);
+  const previewOn = !!(state && state.tabletPreviewProfile);
+  document.documentElement.classList.toggle("tablet-preview-mode", previewOn);
+  if (previewOn) {
+    const s = getTabletPreviewSize(state.tabletPreviewProfile);
+    document.documentElement.style.setProperty("--te10-preview-w", `${s.w}px`);
+    document.documentElement.style.setProperty("--te10-preview-h", `${s.h}px`);
+  } else {
+    document.documentElement.style.removeProperty("--te10-preview-w");
+    document.documentElement.style.removeProperty("--te10-preview-h");
+  }
 }
 
 window.addEventListener("resize", () => {
@@ -1749,7 +1890,7 @@ window.addEventListener("orientationchange", () => {
 });
 applyDeviceLayout();
 
-const state = {
+state = {
   tab: 0,
   demoMode: false,
   customers: [],
@@ -1794,9 +1935,10 @@ const state = {
   scannerShareHelp: false, // ScanSnap共有の手順パネル
   shareDiag: null, // 共有経路の段階診断（OCRには使わない）
   rightPaneMode: loadRightPaneMode(), // "scan" | "manual" — 表示のみ。入力データは別state
-  tabletPreview: loadTabletPreview() // PCで TE10 相当枠を再現
+  tabletPreviewProfile: loadTabletPreviewProfile(), // null | ideal|typical|strict
+  tabletPreview: false // 互換フラグ。setTabletPreviewProfile で同期
 };
-setTabletPreview(state.tabletPreview, false);
+setTabletPreviewProfile(state.tabletPreviewProfile, false);
 
 const PHOTO_MEMO_MAX = 3;
 const PHOTO_MAX_EDGE = 960;
@@ -6854,12 +6996,11 @@ function render() {
           </div>
           ${state.tab === 0 ? `<button type="button" class="btn btn-primary" id="btn-save" style="padding:7px 14px">完了して保存</button>` : ""}
           <a class="btn btn-ghost" id="btn-guide" href="./guide.html" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">ガイド</a>
-          <button type="button" class="btn btn-ghost${state.tabletPreview ? " active" : ""}" id="btn-tablet-preview" title="TE10D1M64相当（CSS 1280×800）で表示確認" style="font-size:11px;font-weight:800;padding:5px 8px">${state.tabletPreview ? "TE10確認中" : "TE10確認"}</button>
+          <button type="button" class="btn btn-ghost${state.tabletPreviewProfile ? " active" : ""}" id="btn-tablet-preview" title="タブレット相当のCSS表示領域で確認（800/720/640切替・通常に戻せる）" style="font-size:11px;font-weight:800;padding:5px 8px;min-height:40px">${state.tabletPreviewProfile ? `TE10·${getTabletPreviewSize().h}` : "TE10確認"}</button>
           <button type="button" class="btn btn-ghost install-btn hidden" id="btn-install">インストール</button>
           ${(USE_LOCAL_DEMO && state.demoMode) || (SKIP_LOGIN && !IS_DEMO) ? "" : `<button class="btn btn-ghost" id="btn-logout">${state.demoMode ? "終了" : "業務終了"}</button>`}
         </div>
       </header>
-      ${state.tabletPreview ? `<div class="demo-banner" style="background:#0b5cab">📐 ${esc(TABLET_PREVIEW_CSS.label)} 確認モード（PCでもタブレット横向きと同じ枠）。解除は右上「TE10確認中」</div>` : ""}
       <div class="workspace">
         <main class="main">
           ${state.loading ? `<div class="empty">読込中…</div>` : state.tab === 0 ? renderInputTab() : `<div class="main-scroll">${state.tab === 1 ? renderHistoryTab() : renderMasterTab()}</div>`}
@@ -7107,10 +7248,15 @@ function render() {
   const tabletPreviewBtn = document.getElementById("btn-tablet-preview");
   if (tabletPreviewBtn) {
     tabletPreviewBtn.onclick = () => {
-      setTabletPreview(!state.tabletPreview);
+      if (state.tabletPreviewProfile) {
+        setTabletPreviewProfile(null);
+      } else {
+        setTabletPreviewProfile(TABLET_DESIGN_BASELINE.defaultProfile);
+      }
       render();
     };
   }
+  renderTe10Chrome();
 
   const paperScanBtn = document.getElementById("btn-paper-scan");
   const paperScanInput = document.getElementById("paper-scan-input");
@@ -7687,6 +7833,18 @@ if (IS_DEMO) {
     toast("伝票デモのマスタを反映しました");
   });
 }
+
+/** Playwright / 手元確認用（業務データは触らない） */
+window.__ledgerUiTest = {
+  getPreviewProfile: () => (state && state.tabletPreviewProfile) || null,
+  setPreviewProfile: (p) => {
+    setTabletPreviewProfile(p);
+    if (isActiveSession()) render();
+    else renderTe10Chrome();
+  },
+  measurePreview: () => measureTe10PreviewBox(),
+  baseline: () => ({ ...TABLET_DESIGN_BASELINE, profiles: { ...TABLET_DESIGN_BASELINE.profiles } }),
+};
 
 startApp().catch(err => {
   console.error(err);

@@ -1,0 +1,12 @@
+{
+  "name": "nexus-ledger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe:te10": "node scripts/te10-layout-probe.mjs",
+    "probe:browser": "node _ui_browser_probe.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}
