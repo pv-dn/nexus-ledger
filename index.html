@@ -342,6 +342,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 <script src="./paper-warp.js"></script>
 <script src="./paper-scanner.js"></script>
 <script src="./ledger-template-lab.js"></script>
+<script src="./ledger-excel-analyze.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, collection, addDoc, query, orderBy, limit, getDocs, where, deleteDoc } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
@@ -546,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v114-tpl-lab";
+const APP_BUILD = "20261206-v115-excel-probe";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -1954,7 +1955,7 @@ state = {
   masterForm: null,
   /** 台帳テンプレ Lab（端末内のみ・本番保存なし） */
   tplLab: {
-    view: "list", // list | edit | test
+    view: "list", // list | edit | test | excel
     list: [],
     draft: null,
     blankObjectUrl: null,
@@ -1962,7 +1963,13 @@ state = {
     testResults: null,
     testBusy: false,
     testConfirmMatch: false,
-    selectedTemplateId: ""
+    selectedTemplateId: "",
+    excel: {
+      busy: false,
+      result: null,
+      lastAnonText: "",
+      error: ""
+    }
   },
   groupOrder: [],
   clientOrderDirty: false,
@@ -6829,6 +6836,7 @@ function renderTplLabSection() {
   const banner = `<div class="tpl-lab-banner"><strong>試験・管理モード</strong> — 端末内（IndexedDB）のみ。本番の数量反映・履歴保存・Firestore には書き込みません。洗い／仕上げ／包装は読みません。実データは GitHub / 外部AI に載せないでください。</div>`;
   if (lab.view === "edit" && lab.draft) return banner + renderTplLabEdit();
   if (lab.view === "test") return banner + renderTplLabTest();
+  if (lab.view === "excel") return banner + renderTplLabExcel();
   return banner + renderTplLabList();
 }
 
@@ -6849,12 +6857,80 @@ function renderTplLabList() {
   return `
     <p class="sync-note" style="margin:0 0 10px">PCでの登録を想定。架空サンプルは <code>docs/samples/</code>。実客先はご自身で取込。</p>
     <div class="master-toolbar-actions" style="flex-wrap:wrap;gap:8px">
-      <button type="button" class="master-add" id="tpl-new">＋ 新規テンプレート</button>
+      <button type="button" class="master-add" id="tpl-excel-open">Excel一括（解析のみ）</button>
+      <button type="button" class="master-add" id="tpl-new">＋ 個別登録</button>
       <button type="button" class="btn" id="tpl-import">バックアップから復元</button>
       <button type="button" class="btn" id="tpl-load-sample">架空サンプルを読込</button>
       <input type="file" id="tpl-import-file" accept="application/json,.json" hidden>
     </div>
     <div class="master-list" style="margin-top:12px">${rows || `<div class="empty" style="padding:24px">テンプレートがありません</div>`}</div>`;
+}
+
+function renderTplLabExcel() {
+  const ex = state.tplLab.excel || {};
+  const r = ex.result;
+  const t = r && r.totals;
+  let summary = "";
+  if (ex.error) {
+    summary = `<div class="tpl-lab-warn">${esc(ex.error)}</div>`;
+  } else if (ex.busy) {
+    summary = `<p class="sync-note">解析中…（ファイルは端末内のみ。外部には送りません）</p>`;
+  } else if (t) {
+    summary = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:0 0 12px">
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.fileCount}</div><div class="master-row-meta">ファイル</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.sheetCount}</div><div class="master-row-meta">シート</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blockCount}</div><div class="master-row-meta">客先ブロック</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.layoutTypeCount}</div><div class="master-row-meta">書式タイプ</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}/${t.blockCount}</div><div class="master-row-meta">客先マスタ一致</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatched} / ${t.itemCellMatched + t.itemCellUnmatched}</div><div class="master-row-meta">品目セル一致</div></div>
+      </div>
+      <p class="sync-note" style="margin:0 0 10px">この画面には照合確認用に実名を表示します。<strong>「匿名レポートをコピー」には実名・ファイル名を含めません</strong>（AI共有用）。テンプレート保存はまだ行いません。</p>`;
+  }
+  let layouts = "";
+  if (r && r.layouts && r.layouts.length) {
+    layouts = `<h4 style="font-size:14px;margin:12px 0 6px">書式タイプ（指紋）</h4>
+      <div class="master-list">${r.layouts.map((L, i) => `
+        <div class="master-row"><div class="master-row-body">
+          <div class="master-row-title">タイプ ${i + 1}（${L.count} ブロック）</div>
+          <div class="master-row-meta" style="word-break:break-all">${esc(L.fingerprint)}</div>
+        </div></div>`).join("")}</div>`;
+  }
+  let detail = "";
+  if (r && r.files) {
+    detail = r.files.map(f => {
+      const sheets = (f.sheets || []).map(sh => {
+        const blocks = (sh.blocks || []).map((b, bi) => {
+          const st = b.customerMatched ? "一致" : "不一致";
+          const items = `${b.itemsMatched}一致 / ${b.itemsUnmatched}不一致（計${b.itemCount}）`;
+          return `<div class="master-row" style="background:${b.customerMatched ? "#f6fbf8" : "#fff8f8"}">
+            <div class="master-row-body">
+              <div class="master-row-title">#${bi + 1} ${esc(b.customerName || "(客先不明)")} <span style="font-size:11px;color:#666">${st}</span></div>
+              <div class="master-row-meta">行 ${b.startRow + 1}–${b.endRow} · 品目 ${items} · ${esc(b.layoutFingerprint || "")}</div>
+            </div>
+          </div>`;
+        }).join("") || `<div class="empty" style="padding:12px">ブロック未検出</div>`;
+        return `<div style="margin:0 0 14px;padding:10px;border:1px solid #e2ebf2;border-radius:8px">
+          <div style="font-weight:700;margin-bottom:6px">${esc(sh.sheetName)} <span style="font-weight:500;color:#888;font-size:12px">${sh.rowCount}行×${sh.colCount}列 · 結合${sh.mergeCount} · ブロック${(sh.blocks || []).length}</span></div>
+          ${blocks}
+        </div>`;
+      }).join("");
+      return `<h4 style="font-size:14px;margin:14px 0 6px">${esc(f.fileName)}${f.error ? `（エラー: ${esc(f.error)}）` : ""}</h4>${sheets}`;
+    }).join("");
+  }
+  return `
+    <div class="master-toolbar-actions" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn" id="tpl-back-list">← 一覧</button>
+      <label class="master-add" style="display:inline-flex;align-items:center;cursor:pointer">
+        Excelを選んで解析
+        <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden ${ex.busy ? "disabled" : ""}>
+      </label>
+      <button type="button" class="btn" id="tpl-excel-copy-anon" ${r ? "" : "disabled"}>匿名レポートをコピー</button>
+    </div>
+    <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。</p>
+    ${summary}
+    ${layouts}
+    ${detail || (r ? "" : `<div class="empty" style="padding:24px">xlsx を選択すると、シート数・客先ブロック・書式タイプ・マスタ照合を表示します</div>`)}`;
 }
 
 function renderTplLabEdit() {
@@ -7046,6 +7122,79 @@ async function bindTplLabEvents() {
     state.tplLab.view = "edit";
     revokeTplUrl("blankObjectUrl");
     render();
+  };
+
+  const excelOpen = document.getElementById("tpl-excel-open");
+  if (excelOpen) excelOpen.onclick = () => {
+    state.tplLab.view = "excel";
+    state.tplLab.excel = state.tplLab.excel || { busy: false, result: null, lastAnonText: "", error: "" };
+    render();
+  };
+
+  const excelFiles = document.getElementById("tpl-excel-files");
+  if (excelFiles) excelFiles.onchange = async () => {
+    const list = excelFiles.files ? [...excelFiles.files] : [];
+    excelFiles.value = "";
+    if (!list.length) return;
+    if (!window.LedgerExcelAnalyze) {
+      toast("Excel解析部品の読込に失敗しました", "error");
+      return;
+    }
+    state.tplLab.excel.busy = true;
+    state.tplLab.excel.error = "";
+    state.tplLab.excel.result = null;
+    render();
+    try {
+      const result = await LedgerExcelAnalyze.analyzeFiles(list, {
+        customers: state.customers || [],
+        getItemsForCustomer: (name) => customerItemRows(name) || []
+      });
+      state.tplLab.excel.result = result;
+      state.tplLab.excel.lastAnonText = LedgerExcelAnalyze.buildAnonymousReport(result);
+      toast(`解析完了: ブロック ${result.totals.blockCount} / 書式 ${result.totals.layoutTypeCount} 種`);
+    } catch (e) {
+      state.tplLab.excel.error = e.message || String(e);
+      toast(state.tplLab.excel.error, "error");
+    } finally {
+      state.tplLab.excel.busy = false;
+      render();
+    }
+  };
+
+  const excelCopy = document.getElementById("tpl-excel-copy-anon");
+  if (excelCopy) excelCopy.onclick = async () => {
+    const text = (state.tplLab.excel && state.tplLab.excel.lastAnonText)
+      || (state.tplLab.excel && state.tplLab.excel.result && window.LedgerExcelAnalyze
+        ? LedgerExcelAnalyze.buildAnonymousReport(state.tplLab.excel.result)
+        : "");
+    if (!text) return toast("先にExcelを解析してください", "error");
+    const files = (state.tplLab.excel.result && state.tplLab.excel.result.files) || [];
+    for (const f of files) {
+      if (f.fileName && f.fileName.length > 3 && text.includes(f.fileName)) {
+        toast("匿名レポートにファイル名が混入したためコピーを中止しました", "error");
+        return;
+      }
+      for (const sh of f.sheets || []) {
+        for (const b of sh.blocks || []) {
+          if (b.customerName && b.customerName.length >= 2 && text.includes(b.customerName)) {
+            toast("匿名レポートに客先名が混入したためコピーを中止しました", "error");
+            return;
+          }
+        }
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("匿名レポートをコピーしました（実名なし）");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast("匿名レポートをコピーしました（実名なし）");
+    }
   };
 
   document.querySelectorAll("[data-tpl-edit]").forEach(btn => {
