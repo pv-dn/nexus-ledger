@@ -108,15 +108,16 @@ git push -u origin main
 
 GitHub リポジトリの Settings → Pages → `main` / root で公開。
 
-## 紙テンプレート方式（設計中）
+## 紙テンプレート方式
 
-客先別ブランク台帳の登録・点数読取の設計は Phase 0 文書を正とする。
+客先別ブランク台帳の登録・点数読取。
 
-- [`docs/ledger-template-phase0.md`](docs/ledger-template-phase0.md)
+- Phase 0/1: [`docs/ledger-template-phase0.md`](docs/ledger-template-phase0.md)（v114 個別登録・IndexedDB）
+- Phase 2 設計: [`docs/ledger-template-phase2-excel-bulk.md`](docs/ledger-template-phase2-excel-bulk.md)（Excel一括・未実装）
 - スキーマ: [`docs/ledger-template.schema.json`](docs/ledger-template.schema.json)
-- 架空例: [`docs/ledger-template.example.json`](docs/ledger-template.example.json)
+- 学習ログ: [`docs/yoppie-learning-log.md`](docs/yoppie-learning-log.md)
 
-Phase 1 は IndexedDB 端末内のみ。Firestore・伝票・本番数量反映は変更しない。実画像は git に載せない。
+Firestore・伝票・本番数量反映は変更しない。実画像・実Excelは git に載せない。
 
 ## 変更履歴メモ
 
