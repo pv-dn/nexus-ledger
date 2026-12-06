@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v115-excel-probe";
+const APP_BUILD = "20261206-v116-excel-2d";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -6903,10 +6903,14 @@ function renderTplLabExcel() {
         const blocks = (sh.blocks || []).map((b, bi) => {
           const st = b.customerMatched ? "一致" : "不一致";
           const items = `${b.itemsMatched}一致 / ${b.itemsUnmatched}不一致（計${b.itemCount}）`;
+          const band = (b.colStart != null)
+            ? `列 ${b.colStart + 1}–${(b.colEnd ?? b.colStart) + 1} · 見出し行 ${ (b.headerRow ?? b.startRow) + 1}`
+            : `行 ${b.startRow + 1}–${b.endRow}`;
+          const grp = b.groupName ? `グループ ${esc(b.groupName)} · ` : "";
           return `<div class="master-row" style="background:${b.customerMatched ? "#f6fbf8" : "#fff8f8"}">
             <div class="master-row-body">
               <div class="master-row-title">#${bi + 1} ${esc(b.customerName || "(客先不明)")} <span style="font-size:11px;color:#666">${st}</span></div>
-              <div class="master-row-meta">行 ${b.startRow + 1}–${b.endRow} · 品目 ${items} · ${esc(b.layoutFingerprint || "")}</div>
+              <div class="master-row-meta">${grp}${band} · 品目 ${items} · ${esc(b.layoutFingerprint || "")}</div>
             </div>
           </div>`;
         }).join("") || `<div class="empty" style="padding:12px">ブロック未検出</div>`;

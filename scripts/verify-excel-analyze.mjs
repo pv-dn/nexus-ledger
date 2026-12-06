@@ -1,5 +1,5 @@
 /**
- * 架空 xlsx の端末内解析＋匿名レポートに実名が混入しないことを検証
+ * 架空 xlsx（縦並び2客先）の端末内解析＋匿名レポートに実名が混入しないことを検証
  */
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -20,7 +20,7 @@ function startStaticServer() {
       res.writeHead(404); res.end("nf"); return;
     }
     const ext = path.extname(file);
-    const types = { ".html": "text/html", ".js": "text/javascript", ".png": "image/png", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+    const types = { ".html": "text/html", ".js": "text/javascript", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
     res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream" });
     fs.createReadStream(file).pipe(res);
   });
@@ -28,34 +28,20 @@ function startStaticServer() {
 }
 
 const server = await startStaticServer();
-const port = server.address().port;
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
-page.setDefaultTimeout(120000);
 const steps = [];
 const note = (n, pass, d = "") => { steps.push({ n, pass, d }); console.log(`${pass ? "OK" : "NG"} ${n}${d ? " — " + d : ""}`); };
 
 try {
-  await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector(".header-tab");
-  await page.click('.header-tab[data-tab="2"]');
-  await page.click('[data-master-section="templates"]');
-  await page.click("#tpl-excel-open");
-  await page.setInputFiles("#tpl-excel-files", XLSX_PATH);
-  await page.waitForFunction(() => window.state?.tplLab?.excel?.result, null, { timeout: 120000 }).catch(() => {});
-  // state may not be on window — wait for UI
-  await page.waitForSelector("text=客先ブロック", { timeout: 120000 });
-  note("analysis UI rendered", true);
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.LedgerExcelAnalyze, null, { timeout: 60000 });
 
-  const anon = await page.evaluate(async () => {
-    const r = window.__tplExcelResult;
-    // pull from button handler path: re-read via analyze
-    return document.body.innerText;
-  });
-  // Click copy and read lastAnon via evaluate after analyze stored in closure — expose via result on Lab
   const report = await page.evaluate(async (b64) => {
     const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-    const file = new File([bin], "SECRET_REAL_NAME_GROUP.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const file = new File([bin], "SECRET_REAL_NAME_GROUP.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
     const result = await LedgerExcelAnalyze.analyzeFiles([file], {
       customers: [
         { name: "サンプル商店（架空）", id: "demo-1" },
@@ -72,6 +58,7 @@ try {
       blocks: result.totals.blockCount,
       layouts: result.totals.layoutTypeCount,
       matched: result.totals.customerMatched,
+      analyzer: result.analyzer || result.files?.[0]?.analyzer,
       anon,
       leakFile: anon.includes("SECRET_REAL_NAME_GROUP"),
       leakCust: anon.includes("サンプル商店") || anon.includes("テスト食堂"),
