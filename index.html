@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v116-excel-2d";
+const APP_BUILD = "20261206-v117-excel-meta";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -6880,10 +6880,14 @@ function renderTplLabExcel() {
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:0 0 12px">
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.fileCount}</div><div class="master-row-meta">ファイル</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.sheetCount}</div><div class="master-row-meta">シート</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blockCount}</div><div class="master-row-meta">客先ブロック</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.layoutTypeCount}</div><div class="master-row-meta">書式タイプ</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}/${t.blockCount}</div><div class="master-row-meta">客先マスタ一致</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatched} / ${t.itemCellMatched + t.itemCellUnmatched}</div><div class="master-row-meta">品目セル一致</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blockCount}</div><div class="master-row-meta">検出ブロック</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}</div><div class="master-row-meta">客先名取得成功</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerUnknown || 0}</div><div class="master-row-meta">客先不明</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blankSpareCount || 0}</div><div class="master-row-meta">空白台帳</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.tensuMissingCount || 0}</div><div class="master-row-meta">点数欄未検出</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.registrableCount || 0}</div><div class="master-row-meta">登録可能</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedCustomer || 0}</div><div class="master-row-meta">客先品目一致</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedGlobalOnly || 0}</div><div class="master-row-meta">全体品目のみ一致</div></div>
       </div>
       <p class="sync-note" style="margin:0 0 10px">この画面には照合確認用に実名を表示します。<strong>「匿名レポートをコピー」には実名・ファイル名を含めません</strong>（AI共有用）。テンプレート保存はまだ行いません。</p>`;
   }
@@ -6901,16 +6905,31 @@ function renderTplLabExcel() {
     detail = r.files.map(f => {
       const sheets = (f.sheets || []).map(sh => {
         const blocks = (sh.blocks || []).map((b, bi) => {
-          const st = b.customerMatched ? "一致" : "不一致";
-          const items = `${b.itemsMatched}一致 / ${b.itemsUnmatched}不一致（計${b.itemCount}）`;
+          const kindLabel = ({
+            ok: "登録可",
+            blankSpare: "空白台帳",
+            customerUnknown: "客先不明",
+            customerEmpty: "客先のみ・品目なし",
+            tensuMissing: "点数欄なし（登録不可）"
+          })[b.blockKind] || b.blockKind || "";
+          const titleName = b.blockKind === "blankSpare"
+            ? "(空白台帳)"
+            : (b.customerMatched ? b.customerName : (b.customerNameRaw ? `${b.customerNameRaw}（マスタ不一致）` : "(客先不明)"));
+          const items = b.customerMatched
+            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}`
+            : `全体品目一致 ${b.itemsMatchedGlobal || 0}/${b.itemCount}（客先未確定のため客先品目は未照合）`;
           const band = (b.colStart != null)
             ? `列 ${b.colStart + 1}–${(b.colEnd ?? b.colStart) + 1} · 見出し行 ${ (b.headerRow ?? b.startRow) + 1}`
             : `行 ${b.startRow + 1}–${b.endRow}`;
           const grp = b.groupName ? `グループ ${esc(b.groupName)} · ` : "";
-          return `<div class="master-row" style="background:${b.customerMatched ? "#f6fbf8" : "#fff8f8"}">
+          const tensu = b.tensuMissing ? " · 点数欄未検出" : (b.tensuCol >= 0 ? ` · 点数列 ${b.tensuCol + 1}` : "");
+          const bg = b.blockKind === "blankSpare" ? "#f4f6f8"
+            : b.registrable ? "#f6fbf8"
+            : "#fff8f8";
+          return `<div class="master-row" style="background:${bg}">
             <div class="master-row-body">
-              <div class="master-row-title">#${bi + 1} ${esc(b.customerName || "(客先不明)")} <span style="font-size:11px;color:#666">${st}</span></div>
-              <div class="master-row-meta">${grp}${band} · 品目 ${items} · ${esc(b.layoutFingerprint || "")}</div>
+              <div class="master-row-title">#${bi + 1} ${esc(titleName)} <span style="font-size:11px;color:#666">${esc(kindLabel)}</span></div>
+              <div class="master-row-meta">${grp}${band}${tensu} · ${items} · ${esc(b.layoutFingerprint || "")}</div>
             </div>
           </div>`;
         }).join("") || `<div class="empty" style="padding:12px">ブロック未検出</div>`;
