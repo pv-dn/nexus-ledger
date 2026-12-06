@@ -56,3 +56,18 @@ PDF は pdf.js CDN を都度 import（常時バンドルしない）。
 
 - カメラ／スキャナ経緯: `docs/camera-scanner-dev-log.md`
 - 設計正本: `docs/ledger-template-phase0.md`
+
+---
+
+## 2026-12-06 — 整合性確認（v114）
+
+### わかったこと
+
+1. **SW 名の取り違え**: Phase1 初回で `v111-tpl-lab` と付けたが、機能版の v111 は既に「右ペイン切替」。正しくは **v114**。機能コードは v113 コミットの上に追加済みで、ScanSnap主役・スキャン/手入力・TE10 は index に残存。
+2. **門番漏れ**: `build-site.mjs` が当初 `ledger-template-lab.js` をコピーしていなかった → 追加。架空 `docs/samples` も配信対象へ。
+3. **バックアップ**: export JSON に `image.base64` を含む。削除→import で画像も戻る（`scripts/verify-tpl-backup.mjs`）。
+4. **PDF**: pdf.js は CDN から **スクリプトのみ**取得。`getDocument({ data: arrayBuffer })` で端末内レンダ。PDF本体はアップロードしない。
+
+### 教訓
+
+キャッシュ名とアプリ機能版を揃えて報告する。門番のファイルリストは新 JS を足したら必ず更新。
