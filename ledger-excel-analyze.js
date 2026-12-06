@@ -15,7 +15,7 @@
     ignore: ["洗い", "仕上げ", "包装", "単価", "金額", "備考"]
   };
   const NOTE_PREFIX = /^(※|＊|\*|注意|備考|合計|小計|以上|以下|空欄|予備)/;
-  const ANALYZER = "ledger-excel-analyze/v5-physical-band";
+  const ANALYZER = "ledger-excel-analyze/v6-merge-diag-alias";
 
   let _xlsxLoading = null;
 
@@ -108,15 +108,18 @@
       formulas.push(frow);
       mergeFlags.push(mrow);
     }
-    const merges = sheet["!merges"] || [];
-    merges.forEach(m => {
+    const mergesAbs = sheet["!merges"] || [];
+    const merges = [];
+    mergesAbs.forEach(m => {
       const sr = m.s.r - range.s.r;
       const sc = m.s.c - range.s.c;
       const er = m.e.r - range.s.r;
       const ec = m.e.c - range.s.c;
       if (sr < 0 || sc < 0) return;
+      const mm = { s: { r: sr, c: sc }, e: { r: er, c: ec } };
+      merges.push(mm);
       const parent = cellStr((matrix[sr] || [])[sc]);
-      const key = mergeKey({ s: { r: m.s.r, c: m.s.c }, e: { r: m.e.r, c: m.e.c } });
+      const key = mergeKey(mm);
       for (let r = sr; r <= er && r < matrix.length; r++) {
         for (let c = sc; c <= ec; c++) {
           mergeFlags[r] = mergeFlags[r] || [];
@@ -131,6 +134,16 @@
     });
     const sheetKeys = Object.keys(sheet).filter(k => k.startsWith("!")).sort();
     return { matrix, types, formulas, mergeFlags, merges, sheetKeys, rangeOrigin: { r: range.s.r, c: range.s.c } };
+  }
+
+  /** 品目照合用（手入力の normalizeItemName に合わせる。会社略称は剥がさない） */
+  function normItemKey(s) {
+    return String(s || "")
+      .normalize("NFKC")
+      .replace(/[\u200B-\u200D\uFEFF\u2060\u00A0]/g, "")
+      .replace(/[\r\n\t]+/g, "")
+      .replace(/[\s　]+/g, "")
+      .toLowerCase();
   }
 
   function classifyHeader(text) {
@@ -216,6 +229,27 @@
       return merges
         .filter(m => !(m.e.r < r0 || m.s.r > r1 || m.e.c < c0 || m.s.c > c1))
         .map(mergeKey);
+    }
+
+    /** 結合の匿名記述（親文字は出さず、種別・寸法・文字種のみ） */
+    function describeMerges(r0, r1, c0, c1, itemCol) {
+      return merges
+        .filter(m => !(m.e.r < r0 || m.s.r > r1 || m.e.c < c0 || m.s.c > c1))
+        .map(m => {
+          const parent = cellStr((matrix[m.s.r] || [])[m.s.c]);
+          const kind = !parent ? "empty" : (classifyHeader(parent) || "other");
+          const spanC = m.e.c - m.s.c + 1;
+          const spanR = m.e.r - m.s.r + 1;
+          return {
+            at: mergeKey(m),
+            spanC,
+            spanR,
+            parentKind: kind,
+            parentProfile: parent ? scriptProfile(parent) : { len: 0 },
+            coversItemCol: m.s.c <= itemCol && itemCol <= m.e.c,
+            startsRightOfItem: m.s.c > itemCol
+          };
+        });
     }
 
     function scanMetaDiag(top0, headerRow, metaColStart, metaColEnd) {
@@ -447,9 +481,9 @@
       for (let r = headerRow + 1; r < endRow; r++) {
         const v = cellStr((matrix[r] || [])[itemCol]);
         if (!v || looksLikeNoteOrJunk(v)) continue;
-        const k = normKey(v);
+        const k = normItemKey(v);
         if (seen.has(k)) continue;
-        if ((customerIndex.get(k) || []).length) continue;
+        if ((customerIndex.get(normKey(v)) || []).length) continue;
         seen.add(k);
         items.push(v);
       }
@@ -487,24 +521,25 @@
       const itemNames = extractItems(band.headerRow, endRow, band.itemCol);
 
       const customerItemKeys = new Set();
+      let customerItemsRawCount = 0;
       if (meta.customerId || meta.customerName) {
         const list = getItemsForCustomer(meta.customerName || meta.customerId) || [];
+        customerItemsRawCount = list.length;
         list.forEach(p => {
-          const k = normKey(p.name);
+          const k = normItemKey(p.name);
           if (k) customerItemKeys.add(k);
-          if (p.code) customerItemKeys.add(normKey(p.code));
+          if (p.code) customerItemKeys.add(normItemKey(p.code));
         });
       }
 
       const itemMatch = itemNames.map(name => {
-        const k = normKey(name);
+        const k = normItemKey(name);
         const globalMatched = allItemKeys.has(k);
         const customerMatched = meta.customerId ? customerItemKeys.has(k) : false;
         return {
           name,
           globalMatched,
           customerMatched,
-          // 後方互換: 客先確定時は客先品目、未確定時は全体一致を matched にしない
           matched: meta.customerId ? customerMatched : false
         };
       });
@@ -609,6 +644,7 @@
         itemsMatchedCustomer,
         itemsFullyMatchedCustomer,
         customerItemsLookupCount: customerItemKeys.size,
+        customerItemsRawCount,
         itemDetails: itemMatch,
         layoutFingerprint: fp,
         headerKinds: fp,
@@ -616,11 +652,20 @@
           meta: metaDiag,
           mergesInMeta: mergesOverlapping(top0, Math.max(top0, band.headerRow - 1), metaColStart, metaColEnd),
           mergesInHeader: mergesOverlapping(band.headerRow, band.headerRow, band.colStart, band.colEnd),
+          headerMergeDetails: describeMerges(band.headerRow, band.headerRow, band.colStart, band.colEnd, band.itemCol),
+          itemRowMergeDetails: describeMerges(
+            band.headerRow + 1,
+            Math.min(endRow - 1, band.headerRow + 3),
+            band.colStart,
+            band.colEnd,
+            band.itemCol
+          ),
           headerCellTypes,
           sameRowLedgerCount: band.sameRowLedgerCount,
           unlabeledCandidateCount: meta.unlabeledCandidateCount || 0,
           normHitCount: meta.normHitCount || 0,
-          bandMode: "physical-gutter"
+          bandMode: "physical-gutter",
+          itemKeyMode: "normItemKey≈handEntry"
         }
       });
     }
@@ -633,6 +678,8 @@
     const XLSX = await loadXlsx();
     const customers = (opts && opts.customers) || [];
     const getItems = (opts && opts.getItemsForCustomer) || (() => []);
+    /** { excelKey: masterName } — 利用者が確定した紐づけ（マスタ本体は改変しない） */
+    const aliases = (opts && opts.customerAliases) || {};
     const customerIndex = new Map();
     customers.forEach(c => {
       const k = normKey(c.name);
@@ -640,12 +687,23 @@
       if (!customerIndex.has(k)) customerIndex.set(k, []);
       customerIndex.get(k).push(c);
     });
+    // エイリアス: Excel表記キー → マスタ客先（一意のときだけ index に載せる）
+    Object.entries(aliases).forEach(([excelKey, masterName]) => {
+      const mk = normKey(masterName);
+      const hits = customerIndex.get(mk) || [];
+      if (hits.length !== 1) return;
+      const ek = normKey(excelKey);
+      if (!ek || ek === mk) return;
+      const existing = customerIndex.get(ek) || [];
+      // 既存マスタ名と衝突するキーには載せない（曖昧化防止）
+      if (existing.length === 0) customerIndex.set(ek, [hits[0]]);
+    });
     const allItemKeys = new Set();
     customers.forEach(c => {
       getItems(c.name).forEach(p => {
-        const k = normKey(p.name);
+        const k = normItemKey(p.name);
         if (k) allItemKeys.add(k);
-        if (p.code) allItemKeys.add(normKey(p.code));
+        if (p.code) allItemKeys.add(normItemKey(p.code));
       });
     });
 
@@ -916,11 +974,21 @@
           lines.push(`  mergesHeader: ${(d.mergesInHeader || []).join(",") || "-"}`);
           lines.push(`  headerTypes: ${(d.headerCellTypes || []).join(">") || "-"} fp=${b.layoutFingerprint}`);
           lines.push(
-            `  items: n=${b.itemCount} custMatch=${b.itemsMatchedCustomer||0} globalMatch=${b.itemsMatchedGlobal||0} fullCust=${!!b.itemsFullyMatchedCustomer} custItemKeys=${b.customerItemsLookupCount||0}`
+            `  items: n=${b.itemCount} custMatch=${b.itemsMatchedCustomer||0} globalMatch=${b.itemsMatchedGlobal||0} fullCust=${!!b.itemsFullyMatchedCustomer} custItemKeys=${b.customerItemsLookupCount||0} custItemsRaw=${b.customerItemsRawCount||0}`
           );
           lines.push(
-            `  band: mode=${d.bandMode||"?"} unlabeledCand=${d.unlabeledCandidateCount||0} normHitCount=${d.normHitCount||0}`
+            `  band: mode=${d.bandMode||"?"} itemKey=${d.itemKeyMode||"?"} unlabeledCand=${d.unlabeledCandidateCount||0} normHitCount=${d.normHitCount||0}`
           );
+          (d.headerMergeDetails || []).forEach((hm, hi) => {
+            lines.push(
+              `  hdrMerge${hi + 1}: ${hm.at} spanC=${hm.spanC} spanR=${hm.spanR} parentKind=${hm.parentKind} coversItem=${!!hm.coversItemCol} rightOfItem=${!!hm.startsRightOfItem} parentLen=${hm.parentProfile?.len||0}`
+            );
+          });
+          (d.itemRowMergeDetails || []).forEach((im, ii) => {
+            lines.push(
+              `  itemMerge${ii + 1}: ${im.at} spanC=${im.spanC} spanR=${im.spanR} parentKind=${im.parentKind} rightOfItem=${!!im.startsRightOfItem}`
+            );
+          });
           (md.otherProfiles || []).forEach((p, pi) => {
             lines.push(`  otherProfile${pi + 1}: len=${p.len} kanji=${p.kanji} hira=${p.hira} kata=${p.kata} ascii=${p.ascii} digit=${p.digit} other=${p.other} space=${p.space} nfkcChanged=${p.nfkcChanged}`);
           });
@@ -937,6 +1005,7 @@
     buildAnonymousReport,
     buildAnonymousDiagnosticReport,
     detectBlocks2D,
-    normKey
+    normKey,
+    normItemKey
   };
 })(typeof window !== "undefined" ? window : globalThis);

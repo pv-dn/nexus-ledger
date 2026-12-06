@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v119-physical-band";
+const APP_BUILD = "20261206-v120-merge-diag-alias";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -6904,6 +6904,29 @@ function renderTplLabExcel() {
           <div class="master-row-meta" style="word-break:break-all">${esc(L.fingerprint)}</div>
         </div></div>`).join("")}</div>`;
   }
+  let aliasPanel = "";
+  if (r && r.files) {
+    const mismatches = [];
+    r.files.forEach((f, fi) => (f.sheets || []).forEach((sh, si) => (sh.blocks || []).forEach((b, bi) => {
+      if (b.customerNameRaw && !b.customerMatched && b.blockKind !== "blankSpare") {
+        mismatches.push({ fi, si, bi, raw: b.customerNameRaw });
+      }
+    }));
+    if (mismatches.length) {
+      const opts = (state.customers || []).map(c =>
+        `<option value="${esc(c.name)}">${esc(c.name)}</option>`
+      ).join("");
+      aliasPanel = `<h4 style="font-size:14px;margin:12px 0 6px">客先名称差の確認（端末内のみ・マスタは改変しません）</h4>
+        <p class="sync-note" style="margin:0 0 8px">Excel表記とマスタを紐づけると、次回の解析から再利用します（localStorage）。正規化を増やさず、人が一度確認する方式です。</p>
+        <div class="master-list">${mismatches.map((m, i) => `
+          <div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+            <div style="flex:1;min-width:140px"><div class="master-row-title">${esc(m.raw)}</div>
+              <div class="master-row-meta">ブロック #${m.bi + 1}</div></div>
+            <select data-excel-alias-master="${i}" style="min-width:160px"><option value="">（マスタ客先を選択）</option>${opts}</select>
+            <button type="button" class="btn" data-excel-alias-save="${i}" data-excel-alias-raw="${esc(m.raw)}">この紐づけを記憶</button>
+          </div></div>`).join("")}</div>`;
+    }
+  }
   let detail = "";
   if (r && r.files) {
     detail = r.files.map(f => {
@@ -6919,7 +6942,7 @@ function renderTplLabExcel() {
             ? "(空白台帳)"
             : (b.customerMatched ? b.customerName : (b.customerNameRaw ? `${b.customerNameRaw}（マスタ不一致）` : "(客先不明)"));
           const items = b.customerMatched
-            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}${b.itemsFullyMatchedCustomer ? "" : "（未一致あり→要確認）"}`
+            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}（マスタ品目行 ${b.customerItemsRawCount ?? "?"}）${b.itemsFullyMatchedCustomer ? "" : "（未一致あり→要確認）"}`
             : `全体品目一致 ${b.itemsMatchedGlobal || 0}/${b.itemCount}（客先未確定のため客先品目は未照合）`;
           const band = (b.colStart != null)
             ? `列 ${b.colStart + 1}–${(b.colEnd ?? b.colStart) + 1} · 見出し行 ${ (b.headerRow ?? b.startRow) + 1}`
@@ -6959,6 +6982,7 @@ function renderTplLabExcel() {
     <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。</p>
     ${summary}
     ${layouts}
+    ${aliasPanel}
     ${detail || (r ? "" : `<div class="empty" style="padding:24px">xlsx を選択すると、シート数・客先ブロック・書式タイプ・マスタ照合を表示します</div>`)}`;
 }
 
@@ -7174,13 +7198,16 @@ async function bindTplLabEvents() {
     state.tplLab.excel.result = null;
     render();
     try {
+      let customerAliases = {};
+      try { customerAliases = JSON.parse(localStorage.getItem("lg_excel_customer_aliases_v1") || "{}"); } catch { customerAliases = {}; }
       const result = await LedgerExcelAnalyze.analyzeFiles(list, {
         customers: state.customers || [],
+        customerAliases,
         getItemsForCustomer: (nameOrId) => {
           if (!nameOrId) return [];
+          // 手入力 loadCustomerItems と同じ: prices.customer === 客先名
           const exact = customerItemRows(nameOrId) || [];
           if (exact.length) return exact;
-          // 名称の正規化ゆれ・ID指定でも prices.customer（名称）を拾う（マスタは改変しない）
           const nk = LedgerExcelAnalyze.normKey
             ? LedgerExcelAnalyze.normKey(nameOrId)
             : String(nameOrId).toLowerCase();
@@ -7246,6 +7273,22 @@ async function bindTplLabEvents() {
       toast("匿名レポートをコピーしました（実名なし）");
     }
   };
+
+  document.querySelectorAll("[data-excel-alias-save]").forEach(btn => {
+    btn.onclick = () => {
+      const i = btn.getAttribute("data-excel-alias-save");
+      const raw = btn.getAttribute("data-excel-alias-raw") || "";
+      const sel = document.querySelector(`select[data-excel-alias-master="${i}"]`);
+      const master = sel && sel.value;
+      if (!raw || !master) return toast("マスタ客先を選んでください", "error");
+      const key = LedgerExcelAnalyze.normKey ? LedgerExcelAnalyze.normKey(raw) : raw;
+      let map = {};
+      try { map = JSON.parse(localStorage.getItem("lg_excel_customer_aliases_v1") || "{}"); } catch { map = {}; }
+      map[key] = master;
+      localStorage.setItem("lg_excel_customer_aliases_v1", JSON.stringify(map));
+      toast(`紐づけを記憶しました（マスタは変更していません）`);
+    };
+  });
 
   const excelCopyDiag = document.getElementById("tpl-excel-copy-diag");
   if (excelCopyDiag) excelCopyDiag.onclick = async () => {
