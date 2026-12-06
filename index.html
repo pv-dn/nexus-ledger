@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v118-excel-diag";
+const APP_BUILD = "20261206-v119-physical-band";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -7176,7 +7176,25 @@ async function bindTplLabEvents() {
     try {
       const result = await LedgerExcelAnalyze.analyzeFiles(list, {
         customers: state.customers || [],
-        getItemsForCustomer: (name) => customerItemRows(name) || []
+        getItemsForCustomer: (nameOrId) => {
+          if (!nameOrId) return [];
+          const exact = customerItemRows(nameOrId) || [];
+          if (exact.length) return exact;
+          // 名称の正規化ゆれ・ID指定でも prices.customer（名称）を拾う（マスタは改変しない）
+          const nk = LedgerExcelAnalyze.normKey
+            ? LedgerExcelAnalyze.normKey(nameOrId)
+            : String(nameOrId).toLowerCase();
+          const byNorm = (state.prices || []).filter(p =>
+            LedgerExcelAnalyze.normKey(p.customer || "") === nk
+          );
+          if (byNorm.length) return byNorm;
+          const cust = (state.customers || []).find(c =>
+            c.id === nameOrId || String(c.id) === String(nameOrId) ||
+            (LedgerExcelAnalyze.normKey && LedgerExcelAnalyze.normKey(c.name) === nk)
+          );
+          if (cust && cust.name) return customerItemRows(cust.name) || [];
+          return [];
+        }
       });
       state.tplLab.excel.result = result;
       state.tplLab.excel.lastAnonText = LedgerExcelAnalyze.buildAnonymousReport(result);

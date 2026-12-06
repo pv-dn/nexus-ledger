@@ -1,8 +1,9 @@
 /**
  * Excel 台帳の端末内構造解析（Phase 2a 前段）
- * v3: 結合セル親値展開 / 空白台帳区別 / 点数必須 / 品目照合の二層化
- * - テンプレート保存はしない / マスタは参照のみ / 推測マッチ禁止
- * - 匿名レポートに実名・実ファイル名を載せない
+ * v5: 物理帯（ガター分割）を先に確定 → 帯内で客先/品名/点数を分類
+ * - 点数は見出し一致のみ（空列を数量と推測しない）
+ * - 正規化一致は一意のときだけ確定（曖昧は自動確定しない）
+ * - テンプレート保存なし / マスタ参照のみ / 実名を匿名出力に載せない
  */
 (function (global) {
   const XLSX_CDN = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
@@ -14,7 +15,7 @@
     ignore: ["洗い", "仕上げ", "包装", "単価", "金額", "備考"]
   };
   const NOTE_PREFIX = /^(※|＊|\*|注意|備考|合計|小計|以上|以下|空欄|予備)/;
-  const ANALYZER = "ledger-excel-analyze/v4-diag";
+  const ANALYZER = "ledger-excel-analyze/v5-physical-band";
 
   let _xlsxLoading = null;
 
@@ -32,11 +33,14 @@
     return _xlsxLoading;
   }
 
+  /** Excel・マスタ共通の強い正規化（照合用） */
   function normKey(s) {
     return String(s || "")
       .normalize("NFKC")
-      .replace(/[\s　]/g, "")
-      .replace(/株式会社|有限会社|合同会社|\(株\)|（株）/g, "")
+      .replace(/[\u200B-\u200D\uFEFF\u2060\u00A0]/g, "") // 不可視・BOM・NBSP
+      .replace(/[\r\n\t]+/g, "")
+      .replace(/[\s　]+/g, "")
+      .replace(/株式会社|有限会社|合同会社|\(株\)|（株）|㈱/g, "")
       .toLowerCase();
   }
 
@@ -44,6 +48,16 @@
     if (v == null || v === "") return "";
     if (typeof v === "object" && v.w != null) return String(v.w).trim();
     return String(v).trim();
+  }
+
+  /** customerIndex: Map<normKey, customer[]> */
+  function resolveCustomer(customerIndex, text) {
+    const k = normKey(text);
+    if (!k) return { hit: null, ambiguous: false, hitCount: 0, key: "" };
+    const hits = customerIndex.get(k) || [];
+    if (hits.length === 1) return { hit: hits[0], ambiguous: false, hitCount: 1, key: k };
+    if (hits.length > 1) return { hit: null, ambiguous: true, hitCount: hits.length, key: k };
+    return { hit: null, ambiguous: false, hitCount: 0, key: k };
   }
 
   /** 値の文字種プロファイル（実テキストは出さない） */
@@ -158,28 +172,27 @@
     return false;
   }
 
-  function layoutFingerprintFromHeaderRow(row, colStart, colEnd) {
+  /** 物理帯内の見出し指紋（空列で切らず、item/tensu/ignore のみ列挙） */
+  function layoutFingerprintInBand(row, colStart, colEnd) {
     const kinds = [];
     for (let c = colStart; c <= colEnd; c++) {
       const k = classifyHeader(cellStr((row || [])[c]));
-      if (!k) {
-        if (kinds.length) break;
-        continue;
-      }
-      if (k === "item" || k === "tensu" || k === "ignore") kinds.push(k);
-      else if (kinds.length) break;
+      if (k !== "item" && k !== "tensu" && k !== "ignore") continue;
+      // 結合展開で品名が横に複製されても1回だけ
+      if (k === "item" && kinds.length && kinds[kinds.length - 1] === "item") continue;
+      kinds.push(k);
     }
     return kinds.join(">") || "unknown";
   }
 
   /**
-   * 点数列: 同一行の右方、および見出し行±1（結合ヘッダ）を探索
+   * 点数列: 物理帯内のみ。見出し一致のみ（空列を点数と推測しない）
    */
-  function findTensuCol(matrix, headerRow, itemCol, hardStop) {
+  function findTensuColInBand(matrix, headerRow, itemCol, colStart, colEnd) {
     const scanRow = (r) => {
       if (r < 0 || r >= matrix.length) return -1;
       const row = matrix[r] || [];
-      for (let c = itemCol + 1; c < Math.min(hardStop, row.length, itemCol + 8); c++) {
+      for (let c = Math.max(colStart, itemCol + 1); c <= colEnd && c < row.length; c++) {
         if (isTensuHeaderCell(row[c])) return c;
       }
       return -1;
@@ -188,8 +201,7 @@
     if (col >= 0) return col;
     col = scanRow(headerRow - 1);
     if (col >= 0) return col;
-    col = scanRow(headerRow + 1);
-    return col;
+    return scanRow(headerRow + 1);
   }
 
   function detectBlocks2D(matrix, customerIndex, allItemKeys, getItemsForCustomer, aux) {
@@ -219,7 +231,8 @@
           if (!v) { empty += 1; continue; }
           const lab = classifyHeader(v);
           if (lab) { label += 1; continue; }
-          if (customerIndex.has(normKey(v))) { masterHit += 1; continue; }
+          const res = resolveCustomer(customerIndex, v);
+          if (res.hitCount === 1) { masterHit += 1; continue; }
           other += 1;
           if (otherProfiles.length < 8) otherProfiles.push(scriptProfile(v));
         }
@@ -232,64 +245,82 @@
       const row = matrix[r] || [];
       for (let c = 0; c < row.length; c++) {
         if (!isItemHeaderCell(row[c])) continue;
+        // 結合展開で同じ「品名」が横に複製されている場合は親（左端）だけ
+        if (c > 0 && isItemHeaderCell(row[c - 1]) && normKey(row[c]) === normKey(row[c - 1])) continue;
         anchors.push({ headerRow: r, itemCol: c });
       }
     }
     anchors.sort((a, b) => a.headerRow - b.headerRow || a.itemCol - b.itemCol);
 
-    function nextItemColSameRow(anchor) {
-      const same = anchors
-        .filter(a => a.headerRow === anchor.headerRow && a.itemCol > anchor.itemCol)
-        .sort((a, b) => a.itemCol - b.itemCol);
-      return same.length ? same[0].itemCol : maxC;
-    }
-
-    function prevBandEnd(anchor) {
-      const left = anchors
-        .filter(a => a.headerRow === anchor.headerRow && a.itemCol < anchor.itemCol)
-        .sort((a, b) => b.itemCol - a.itemCol);
-      if (!left.length) return -1;
-      const prev = left[0];
-      return colBandEnd(prev);
-    }
-
-    function colBandEnd(anchor) {
-      const hardStop = nextItemColSameRow(anchor);
-      const row = matrix[anchor.headerRow] || [];
-      let end = anchor.itemCol;
-      for (let c = anchor.itemCol; c < hardStop; c++) {
-        const raw = cellStr(row[c]);
-        const k = classifyHeader(raw);
-        if (c === anchor.itemCol) {
-          end = c;
-          continue;
+    /** 同一行の品名アンカー間のガター（空列優先、なければ中点） */
+    function findGutter(leftItem, rightItem, headerRow) {
+      let gutter = Math.floor((leftItem + rightItem) / 2);
+      let foundEmpty = false;
+      for (let c = leftItem + 1; c < rightItem; c++) {
+        if (!cellStr((matrix[headerRow] || [])[c])) {
+          gutter = c;
+          foundEmpty = true;
         }
-        if (k === "tensu" || k === "ignore") {
-          end = c;
-          continue;
-        }
-        // 結合展開後も空のままなら帯の隙間 → 終了
-        if (!raw) break;
-        // 見出し以外の文字列は帯に含めない
-        break;
       }
-      // 点数だけ別行にある場合でも最低限 item+1 までを候補に
-      const tensuGuess = findTensuCol(matrix, anchor.headerRow, anchor.itemCol, hardStop);
-      if (tensuGuess > end) end = tensuGuess;
-      return end;
+      if (!foundEmpty) gutter = Math.floor((leftItem + rightItem) / 2);
+      return gutter;
     }
 
-    function rowBandEnd(anchor, colStart, colEnd) {
+    /**
+     * 物理帯: シート全体の品名列位置でレーンを決め、各アンカーに割り当てる。
+     * 同一行に隣が無くても、他行の左右配置を継承（単独行の全幅化を防ぐ）。
+     */
+    function physicalBands() {
+      const laneCols = [...new Set(anchors.map(a => a.itemCol))].sort((a, b) => a - b);
+      const laneBounds = laneCols.map((itemCol, i) => {
+        // ガター判定は、その品名列を持つ行の見出しを使う
+        const sample = anchors.find(a => a.itemCol === itemCol);
+        const hr = sample ? sample.headerRow : 0;
+        let colStart;
+        let colEnd;
+        if (i === 0) colStart = 0;
+        else colStart = findGutter(laneCols[i - 1], itemCol, hr) + 1;
+        if (i === laneCols.length - 1) colEnd = Math.max(maxC - 1, itemCol);
+        else colEnd = findGutter(itemCol, laneCols[i + 1], hr);
+        colStart = Math.min(colStart, itemCol);
+        colEnd = Math.max(colEnd, itemCol);
+        return { itemCol, colStart, colEnd };
+      });
+      const boundOf = (itemCol) => laneBounds.find(b => b.itemCol === itemCol) || {
+        itemCol, colStart: itemCol, colEnd: itemCol
+      };
+
+      const bands = [];
+      const byRow = new Map();
+      anchors.forEach(a => {
+        if (!byRow.has(a.headerRow)) byRow.set(a.headerRow, []);
+        byRow.get(a.headerRow).push(a);
+      });
+      anchors.forEach(a => {
+        const b = boundOf(a.itemCol);
+        bands.push({
+          headerRow: a.headerRow,
+          itemCol: a.itemCol,
+          colStart: b.colStart,
+          colEnd: b.colEnd,
+          sameRowLedgerCount: (byRow.get(a.headerRow) || []).length
+        });
+      });
+      return bands;
+    }
+
+    function rowBandEnd(band) {
       let end = maxR;
       for (const a of anchors) {
-        if (a.headerRow <= anchor.headerRow) continue;
-        if (a.itemCol < colStart || a.itemCol > colEnd) continue;
+        if (a.headerRow <= band.headerRow) continue;
+        // 同じレーン（品名列一致）の次ヘッダまで
+        if (a.itemCol !== band.itemCol) continue;
         end = Math.min(end, a.headerRow);
       }
       let emptyStreak = 0;
-      let lastContent = anchor.headerRow;
-      for (let r = anchor.headerRow + 1; r < end; r++) {
-        const v = cellStr((matrix[r] || [])[anchor.itemCol]);
+      let lastContent = band.headerRow;
+      for (let r = band.headerRow + 1; r < end; r++) {
+        const v = cellStr((matrix[r] || [])[band.itemCol]);
         if (!v || looksLikeNoteOrJunk(v)) {
           emptyStreak += 1;
           if (emptyStreak >= 3 && r > lastContent + 1) {
@@ -301,23 +332,23 @@
         emptyStreak = 0;
         lastContent = r;
       }
-      return Math.max(anchor.headerRow + 1, end);
+      return Math.max(band.headerRow + 1, end);
     }
 
-    /** 同じ列帯の直前品名見出しより下だけをメタ探索（上の台帳の客先を盗まない） */
-    function metaTopRow(anchor, colStart, colEnd) {
-      let top = Math.max(0, anchor.headerRow - 8);
+    function metaTopRow(band) {
+      // 客先は見出し直上付近。前レーン台帳の品目行をメタに混ぜない
+      let top = Math.max(0, band.headerRow - 4);
       for (const a of anchors) {
-        if (a.headerRow >= anchor.headerRow) continue;
-        if (a.itemCol < colStart || a.itemCol > colEnd) continue;
+        if (a.headerRow >= band.headerRow) continue;
+        if (a.itemCol !== band.itemCol) continue;
         top = Math.max(top, a.headerRow + 1);
       }
       return top;
     }
 
     /**
-     * 客先名: 推測マッチ禁止。ラベル隣接 or マスタ完全一致のみ。
-     * 結合は matrix 展開済み前提。左右帯は隣台帳の右端〜自品名列。
+     * 客先名: 物理帯内のみ。正規化一意一致のみ自動確定。曖昧は確定しない。
+     * 生テキストは mismatch 診断用に保持（実名は匿名出力に出さない）。
      */
     function extractMeta(headerRow, metaColStart, metaColEnd, top0) {
       let groupName = "";
@@ -325,19 +356,32 @@
       let customerNameRaw = "";
       let customerId = null;
       let customerSource = "";
+      let customerAmbiguous = false;
+      let normHitCount = 0;
       top0 = Math.max(0, top0);
+      const unlabeledCandidates = [];
 
-      const tryAssignMaster = (text, source) => {
-        const hit = customerIndex.get(normKey(text));
-        if (!hit) return false;
-        customerName = hit.name;
-        customerId = hit.id || hit.name;
+      const tryAssign = (text, source) => {
+        const res = resolveCustomer(customerIndex, text);
         customerNameRaw = text;
-        customerSource = source;
+        normHitCount = res.hitCount;
+        if (res.ambiguous) {
+          customerAmbiguous = true;
+          customerSource = source + "+ambiguous";
+          return false;
+        }
+        if (!res.hit) {
+          customerSource = source + "+nohit";
+          return false;
+        }
+        customerName = res.hit.name;
+        customerId = res.hit.id || res.hit.name;
+        customerSource = source + "+unique";
+        customerAmbiguous = false;
         return true;
       };
 
-      // 1) ラベル付き（客先/店舗/届け先 など）の右隣・下隣
+      // 1) ラベル隣接
       for (let r = top0; r < headerRow; r++) {
         const row = matrix[r] || [];
         for (let c = metaColStart; c <= metaColEnd; c++) {
@@ -351,43 +395,50 @@
           if (lab === "customer") {
             const candidates = [
               cellStr(row[c + 1]),
-              cellStr(row[c]),
               cellStr((matrix[r + 1] || [])[c]),
               cellStr((matrix[r + 1] || [])[c + 1])
             ];
-            // ラベルセル自体が「客先〇〇」ではない前提。右隣優先
             for (const cand of candidates) {
-              if (!cand || classifyHeader(cand) === "customer") continue;
+              if (!cand || classifyHeader(cand)) continue;
               if (looksLikeNoteOrJunk(cand) && cand.length < 2) continue;
-              if (classifyHeader(cand)) continue;
-              customerNameRaw = cand;
-              customerSource = "label";
-              tryAssignMaster(cand, "label+master");
+              tryAssign(cand, "label");
               break;
             }
           }
         }
       }
 
-      // 2) 帯内のマスタ完全一致（ラベル無し結合セルなど）— 部分一致や類似はしない
+      // 2) 帯内の非見出しテキストを走査（一意一致のみ）
       if (!customerId) {
         for (let r = top0; r < headerRow; r++) {
           const row = matrix[r] || [];
           for (let c = metaColStart; c <= metaColEnd; c++) {
             const v = cellStr(row[c]);
             if (!v || classifyHeader(v) || looksLikeNoteOrJunk(v)) continue;
-            if (tryAssignMaster(v, "master-exact")) break;
+            unlabeledCandidates.push(v);
+            if (!customerId && !customerAmbiguous) tryAssign(v, "band-text");
           }
-          if (customerId) break;
         }
       }
 
-      // 3) ラベル由来の生テキストはあるがマスタ不一致 → 名前は保持、不一致扱い
-      if (!customerId && customerNameRaw) {
-        customerName = "";
+      // 3) 不一致でも生テキストを残す（nameFoundButMasterMismatch 用）
+      if (!customerId && !customerNameRaw && unlabeledCandidates.length) {
+        // 最長の非見出しを代表値に（表示・診断用。自動確定はしない）
+        customerNameRaw = unlabeledCandidates.slice().sort((a, b) => b.length - a.length)[0];
+        customerSource = customerSource || "band-text+nohit";
       }
+      if (!customerId) customerName = "";
 
-      return { groupName, customerName, customerNameRaw, customerId, customerSource };
+      return {
+        groupName,
+        customerName,
+        customerNameRaw,
+        customerId,
+        customerSource,
+        customerAmbiguous,
+        normHitCount,
+        unlabeledCandidateCount: unlabeledCandidates.length
+      };
     }
 
     function extractItems(headerRow, endRow, itemCol) {
@@ -398,7 +449,7 @@
         if (!v || looksLikeNoteOrJunk(v)) continue;
         const k = normKey(v);
         if (seen.has(k)) continue;
-        if (customerIndex.has(k)) continue;
+        if ((customerIndex.get(k) || []).length) continue;
         seen.add(k);
         items.push(v);
       }
@@ -406,8 +457,8 @@
     }
 
     function classifyBlockKind(meta, itemCount, tensuCol) {
-      const hasCust = !!(meta.customerId || meta.customerNameRaw);
-      if (!hasCust && itemCount === 0) return "blankSpare";
+      // 品目0かつ客先マスタ未確定 → 空白台帳（上段の拾い物 raw は無視）
+      if (!meta.customerId && itemCount === 0) return "blankSpare";
       if (!meta.customerId && itemCount > 0) return "customerUnknown";
       if (meta.customerId && itemCount === 0) return "customerEmpty";
       if (tensuCol < 0) return "tensuMissing";
@@ -417,23 +468,23 @@
 
     const blocks = [];
     const used = new Set();
-    for (const anchor of anchors) {
-      const hardStop = nextItemColSameRow(anchor);
-      const contentStart = anchor.itemCol;
-      const colEnd = colBandEnd(anchor);
-      const tensuCol = findTensuCol(matrix, anchor.headerRow, anchor.itemCol, hardStop);
-      const key = `${anchor.headerRow}:${contentStart}`;
+    const bands = physicalBands();
+    for (const band of bands) {
+      const contentStart = band.colStart;
+      const colEnd = band.colEnd;
+      const tensuCol = findTensuColInBand(matrix, band.headerRow, band.itemCol, band.colStart, band.colEnd);
+      const key = `${band.headerRow}:${band.itemCol}`;
       if (used.has(key)) continue;
       used.add(key);
 
-      const prevEnd = prevBandEnd(anchor);
-      const metaColStart = prevEnd >= 0 ? prevEnd + 1 : Math.max(0, contentStart - 5);
-      const metaColEnd = Math.max(colEnd, contentStart);
+      // メタ探索は物理帯そのもの（左右台帳の結合を跨がない）
+      const metaColStart = band.colStart;
+      const metaColEnd = band.colEnd;
 
-      const endRow = rowBandEnd(anchor, contentStart, colEnd);
-      const top0 = metaTopRow(anchor, contentStart, colEnd);
-      const meta = extractMeta(anchor.headerRow, metaColStart, metaColEnd, top0);
-      const itemNames = extractItems(anchor.headerRow, endRow, anchor.itemCol);
+      const endRow = rowBandEnd(band);
+      const top0 = metaTopRow(band);
+      const meta = extractMeta(band.headerRow, metaColStart, metaColEnd, top0);
+      const itemNames = extractItems(band.headerRow, endRow, band.itemCol);
 
       const customerItemKeys = new Set();
       if (meta.customerId || meta.customerName) {
@@ -458,15 +509,8 @@
         };
       });
 
-      const hdrRow = matrix[anchor.headerRow] || [];
-      let fp = layoutFingerprintFromHeaderRow(hdrRow, contentStart, colEnd);
-      if (tensuCol >= 0 && !fp.split(">").includes("tensu")) {
-        // 点数が見出し指紋に無いが検出できた → item>tensu を補完
-        const parts = fp.split(">").filter(Boolean);
-        if (parts[0] === "item") parts.splice(1, 0, "tensu");
-        else parts.unshift("item", "tensu");
-        fp = parts.join(">");
-      }
+      const hdrRow = matrix[band.headerRow] || [];
+      const fp = layoutFingerprintInBand(hdrRow, band.colStart, band.colEnd);
 
       const kind = classifyBlockKind(meta, itemNames.length, tensuCol);
       const customerMatched = !!meta.customerId;
@@ -481,6 +525,9 @@
       if (kind === "blankSpare") {
         registrationStatus = "blankSpare";
         registrationReason = "blank_spare";
+      } else if (meta.customerAmbiguous) {
+        registrationStatus = "notRegistrable";
+        registrationReason = "customer_ambiguous";
       } else if (!customerMatched) {
         registrationStatus = "notRegistrable";
         registrationReason = meta.customerNameRaw ? "customer_raw_master_mismatch" : "customer_not_found";
@@ -499,10 +546,11 @@
       }
       const registrable = registrationStatus === "autoRegistrable";
 
-      const metaDiag = scanMetaDiag(top0, anchor.headerRow, metaColStart, metaColEnd);
+      const metaDiag = scanMetaDiag(top0, band.headerRow, metaColStart, metaColEnd);
       let customerFailReason = "ok";
       if (customerMatched) customerFailReason = "ok";
       else if (kind === "blankSpare") customerFailReason = "blank_spare";
+      else if (meta.customerAmbiguous) customerFailReason = "normalized_match_ambiguous";
       else if (meta.customerNameRaw) customerFailReason = "text_found_but_master_mismatch";
       else if (metaDiag.other > 0) customerFailReason = "meta_has_nonempty_but_no_master_hit";
       else if (metaDiag.label > 0 && metaDiag.other === 0) customerFailReason = "meta_labels_only_no_value";
@@ -512,33 +560,33 @@
       let tensuFailReason = "ok";
       if (!tensuMissing) tensuFailReason = "ok";
       else {
-        const row = matrix[anchor.headerRow] || [];
+        const row = matrix[band.headerRow] || [];
         const rightKinds = [];
-        for (let c = contentStart + 1; c < Math.min(hardStop, contentStart + 8); c++) {
+        for (let c = band.itemCol + 1; c <= band.colEnd; c++) {
           const v = cellStr(row[c]);
           if (!v) rightKinds.push("empty");
           else rightKinds.push(classifyHeader(v) || "other");
         }
-        if (rightKinds.every(k => k === "empty")) tensuFailReason = "right_of_item_all_empty";
-        else if (rightKinds.includes("other")) tensuFailReason = "right_has_unclassified_text";
-        else tensuFailReason = "right_has_labels_but_no_tensu";
+        if (!rightKinds.length || rightKinds.every(k => k === "empty")) tensuFailReason = "band_right_of_item_all_empty";
+        else if (rightKinds.includes("other")) tensuFailReason = "band_right_has_unclassified_text";
+        else tensuFailReason = "band_right_has_labels_but_no_tensu";
       }
 
       const headerCellTypes = [];
-      for (let c = contentStart; c <= colEnd; c++) {
-        headerCellTypes.push((types[anchor.headerRow] || [])[c] || "z");
+      for (let c = band.colStart; c <= band.colEnd; c++) {
+        headerCellTypes.push((types[band.headerRow] || [])[c] || "z");
       }
 
       blocks.push({
         startRow: top0,
-        headerRow: anchor.headerRow,
+        headerRow: band.headerRow,
         endRow,
-        colStart: contentStart,
-        colEnd,
+        colStart: band.colStart,
+        colEnd: band.colEnd,
         metaColStart,
         metaColEnd,
         metaTopRow: top0,
-        itemCol: anchor.itemCol,
+        itemCol: band.itemCol,
         tensuCol,
         tensuMissing,
         groupName: meta.groupName || "",
@@ -547,6 +595,7 @@
         customerId: meta.customerId,
         customerMatched,
         customerSource: meta.customerSource || "",
+        customerAmbiguous: !!meta.customerAmbiguous,
         blockKind: kind,
         registrable,
         registrationStatus,
@@ -559,15 +608,19 @@
         itemsMatchedGlobal,
         itemsMatchedCustomer,
         itemsFullyMatchedCustomer,
+        customerItemsLookupCount: customerItemKeys.size,
         itemDetails: itemMatch,
         layoutFingerprint: fp,
         headerKinds: fp,
         diag: {
           meta: metaDiag,
-          mergesInMeta: mergesOverlapping(top0, Math.max(top0, anchor.headerRow - 1), metaColStart, metaColEnd),
-          mergesInHeader: mergesOverlapping(anchor.headerRow, anchor.headerRow, contentStart, Math.max(colEnd, contentStart + 6)),
+          mergesInMeta: mergesOverlapping(top0, Math.max(top0, band.headerRow - 1), metaColStart, metaColEnd),
+          mergesInHeader: mergesOverlapping(band.headerRow, band.headerRow, band.colStart, band.colEnd),
           headerCellTypes,
-          sameRowLedgerCount: anchors.filter(a => a.headerRow === anchor.headerRow).length
+          sameRowLedgerCount: band.sameRowLedgerCount,
+          unlabeledCandidateCount: meta.unlabeledCandidateCount || 0,
+          normHitCount: meta.normHitCount || 0,
+          bandMode: "physical-gutter"
         }
       });
     }
@@ -583,7 +636,9 @@
     const customerIndex = new Map();
     customers.forEach(c => {
       const k = normKey(c.name);
-      if (k) customerIndex.set(k, c);
+      if (!k) return;
+      if (!customerIndex.has(k)) customerIndex.set(k, []);
+      customerIndex.get(k).push(c);
     });
     const allItemKeys = new Set();
     customers.forEach(c => {
@@ -861,7 +916,10 @@
           lines.push(`  mergesHeader: ${(d.mergesInHeader || []).join(",") || "-"}`);
           lines.push(`  headerTypes: ${(d.headerCellTypes || []).join(">") || "-"} fp=${b.layoutFingerprint}`);
           lines.push(
-            `  items: n=${b.itemCount} custMatch=${b.itemsMatchedCustomer||0} globalMatch=${b.itemsMatchedGlobal||0} fullCust=${!!b.itemsFullyMatchedCustomer}`
+            `  items: n=${b.itemCount} custMatch=${b.itemsMatchedCustomer||0} globalMatch=${b.itemsMatchedGlobal||0} fullCust=${!!b.itemsFullyMatchedCustomer} custItemKeys=${b.customerItemsLookupCount||0}`
+          );
+          lines.push(
+            `  band: mode=${d.bandMode||"?"} unlabeledCand=${d.unlabeledCandidateCount||0} normHitCount=${d.normHitCount||0}`
           );
           (md.otherProfiles || []).forEach((p, pi) => {
             lines.push(`  otherProfile${pi + 1}: len=${p.len} kanji=${p.kanji} hira=${p.hira} kata=${p.kata} ascii=${p.ascii} digit=${p.digit} other=${p.other} space=${p.space} nfkcChanged=${p.nfkcChanged}`);
