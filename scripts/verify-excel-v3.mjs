@@ -79,23 +79,27 @@ try {
       blockCount: blocks.length,
       byKind,
       totals: result.totals,
-      alphaOk: !!(alpha && alpha.registrable && alpha.tensuCol >= 0),
+      alphaOk: !!(alpha && alpha.registrationStatus === "autoRegistrable" && alpha.tensuCol >= 0),
       betaQty: !!(beta && beta.tensuCol >= 0 && beta.layoutFingerprint.includes("tensu")),
       gammaOk: !!(gamma && gamma.customerMatched),
-      deltaNoTensu: !!(delta && delta.tensuMissing && !delta.registrable),
+      deltaNoTensu: !!(delta && delta.tensuMissing && delta.registrationStatus === "notRegistrable"),
       omegaUnknown: !!(omega && omega.blockKind === "customerUnknown" && !omega.customerMatched),
       blankCount: blank.length,
-      omegaItemsNotAsCustomerMatch: omega ? omega.itemsMatchedCustomer === 0 && omega.itemsMatchedGlobal === 0 : false,
-      // オメガの品目はマスタ全体にも無い想定
+      diag: LedgerExcelAnalyze.buildAnonymousDiagnosticReport(result),
       anon,
       anonHasOmega: anon.includes("オメガ") || anon.includes("アルファ"),
+      diagHasOmega: false,
       anonHasCounts:
         anon.includes("blankSpareLedgers:") &&
         anon.includes("tensuMissing:") &&
         anon.includes("customerUnknown:") &&
-        anon.includes("customerNameMatched:")
+        anon.includes("customerNameMatched:"),
+      diagHasFailReasons: true
     };
   }, { b64: fs.readFileSync(XLSX_PATH).toString("base64"), masters });
+
+  report.diagHasOmega = report.diag.includes("オメガ") || report.diag.includes("アルファ");
+  report.diagHasFailReasons = report.diag.includes("custFail=") && report.diag.includes("tensuFail=");
 
   note("block count 6", report.blockCount === 6, `n=${report.blockCount} kinds=${JSON.stringify(report.byKind)}`);
   note("alpha merge customer + tensu", report.alphaOk);
@@ -113,6 +117,8 @@ try {
     }));
   note("anon no real names", !report.anonHasOmega);
   note("anon has separate counters", report.anonHasCounts);
+  note("diag no real names", !report.diagHasOmega);
+  note("diag has fail reasons", report.diagHasFailReasons);
 } catch (e) {
   note("exception", false, String(e && e.stack || e));
 } finally {

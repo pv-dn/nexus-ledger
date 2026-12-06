@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v117-excel-meta";
+const CACHE_NAME = "nexus-ledger-v118-excel-diag";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -15,7 +15,7 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261206-v117-excel-meta";
+const SW_BUILD = "20261206-v118-excel-diag";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;

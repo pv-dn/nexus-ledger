@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v117-excel-meta";
+const APP_BUILD = "20261206-v118-excel-diag";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -6885,10 +6885,14 @@ function renderTplLabExcel() {
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerUnknown || 0}</div><div class="master-row-meta">客先不明</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blankSpareCount || 0}</div><div class="master-row-meta">空白台帳</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.tensuMissingCount || 0}</div><div class="master-row-meta">点数欄未検出</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.registrableCount || 0}</div><div class="master-row-meta">登録可能</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.autoRegistrableCount || 0}</div><div class="master-row-meta">自動登録可</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.needsReviewCount || 0}</div><div class="master-row-meta">要確認</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerNameFoundButUnmatched || 0}</div><div class="master-row-meta">名前取得済・マスタ不一致</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedCustomer || 0}</div><div class="master-row-meta">客先品目一致</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedGlobalOnly || 0}</div><div class="master-row-meta">全体品目のみ一致</div></div>
       </div>
+      ${t.customerFailReasons ? `<p class="sync-note" style="margin:0 0 8px">客先失敗理由: ${esc(Object.entries(t.customerFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
+      ${t.tensuFailReasons ? `<p class="sync-note" style="margin:0 0 10px">点数失敗理由: ${esc(Object.entries(t.tensuFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
       <p class="sync-note" style="margin:0 0 10px">この画面には照合確認用に実名を表示します。<strong>「匿名レポートをコピー」には実名・ファイル名を含めません</strong>（AI共有用）。テンプレート保存はまだ行いません。</p>`;
   }
   let layouts = "";
@@ -6905,31 +6909,32 @@ function renderTplLabExcel() {
     detail = r.files.map(f => {
       const sheets = (f.sheets || []).map(sh => {
         const blocks = (sh.blocks || []).map((b, bi) => {
-          const kindLabel = ({
-            ok: "登録可",
-            blankSpare: "空白台帳",
-            customerUnknown: "客先不明",
-            customerEmpty: "客先のみ・品目なし",
-            tensuMissing: "点数欄なし（登録不可）"
-          })[b.blockKind] || b.blockKind || "";
+          const regLabel = ({
+            autoRegistrable: "自動登録可",
+            needsReview: "要確認",
+            notRegistrable: "登録不可",
+            blankSpare: "空白台帳"
+          })[b.registrationStatus] || b.blockKind || "";
           const titleName = b.blockKind === "blankSpare"
             ? "(空白台帳)"
             : (b.customerMatched ? b.customerName : (b.customerNameRaw ? `${b.customerNameRaw}（マスタ不一致）` : "(客先不明)"));
           const items = b.customerMatched
-            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}`
+            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}${b.itemsFullyMatchedCustomer ? "" : "（未一致あり→要確認）"}`
             : `全体品目一致 ${b.itemsMatchedGlobal || 0}/${b.itemCount}（客先未確定のため客先品目は未照合）`;
           const band = (b.colStart != null)
             ? `列 ${b.colStart + 1}–${(b.colEnd ?? b.colStart) + 1} · 見出し行 ${ (b.headerRow ?? b.startRow) + 1}`
             : `行 ${b.startRow + 1}–${b.endRow}`;
           const grp = b.groupName ? `グループ ${esc(b.groupName)} · ` : "";
           const tensu = b.tensuMissing ? " · 点数欄未検出" : (b.tensuCol >= 0 ? ` · 点数列 ${b.tensuCol + 1}` : "");
-          const bg = b.blockKind === "blankSpare" ? "#f4f6f8"
-            : b.registrable ? "#f6fbf8"
+          const fail = (!b.customerMatched && b.customerFailReason) ? ` · ${b.customerFailReason}` : "";
+          const bg = b.registrationStatus === "blankSpare" ? "#f4f6f8"
+            : b.registrationStatus === "autoRegistrable" ? "#f6fbf8"
+            : b.registrationStatus === "needsReview" ? "#fffbeb"
             : "#fff8f8";
           return `<div class="master-row" style="background:${bg}">
             <div class="master-row-body">
-              <div class="master-row-title">#${bi + 1} ${esc(titleName)} <span style="font-size:11px;color:#666">${esc(kindLabel)}</span></div>
-              <div class="master-row-meta">${grp}${band}${tensu} · ${items} · ${esc(b.layoutFingerprint || "")}</div>
+              <div class="master-row-title">#${bi + 1} ${esc(titleName)} <span style="font-size:11px;color:#666">${esc(regLabel)}</span></div>
+              <div class="master-row-meta">${grp}${band}${tensu}${fail} · ${items} · ${esc(b.layoutFingerprint || "")}</div>
             </div>
           </div>`;
         }).join("") || `<div class="empty" style="padding:12px">ブロック未検出</div>`;
@@ -6949,6 +6954,7 @@ function renderTplLabExcel() {
         <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden ${ex.busy ? "disabled" : ""}>
       </label>
       <button type="button" class="btn" id="tpl-excel-copy-anon" ${r ? "" : "disabled"}>匿名レポートをコピー</button>
+      <button type="button" class="btn" id="tpl-excel-copy-diag" ${r ? "" : "disabled"}>匿名診断をコピー</button>
     </div>
     <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。</p>
     ${summary}
@@ -7174,7 +7180,10 @@ async function bindTplLabEvents() {
       });
       state.tplLab.excel.result = result;
       state.tplLab.excel.lastAnonText = LedgerExcelAnalyze.buildAnonymousReport(result);
-      toast(`解析完了: ブロック ${result.totals.blockCount} / 書式 ${result.totals.layoutTypeCount} 種`);
+      state.tplLab.excel.lastDiagText = LedgerExcelAnalyze.buildAnonymousDiagnosticReport
+        ? LedgerExcelAnalyze.buildAnonymousDiagnosticReport(result)
+        : "";
+      toast(`解析完了: ブロック ${result.totals.blockCount} / 自動登録可 ${result.totals.autoRegistrableCount || 0} / 要確認 ${result.totals.needsReviewCount || 0}`);
     } catch (e) {
       state.tplLab.excel.error = e.message || String(e);
       toast(state.tplLab.excel.error, "error");
@@ -7217,6 +7226,47 @@ async function bindTplLabEvents() {
       document.execCommand("copy");
       ta.remove();
       toast("匿名レポートをコピーしました（実名なし）");
+    }
+  };
+
+  const excelCopyDiag = document.getElementById("tpl-excel-copy-diag");
+  if (excelCopyDiag) excelCopyDiag.onclick = async () => {
+    const text = (state.tplLab.excel && state.tplLab.excel.lastDiagText)
+      || (state.tplLab.excel && state.tplLab.excel.result && window.LedgerExcelAnalyze
+        && LedgerExcelAnalyze.buildAnonymousDiagnosticReport
+        ? LedgerExcelAnalyze.buildAnonymousDiagnosticReport(state.tplLab.excel.result)
+        : "");
+    if (!text) return toast("先にExcelを解析してください", "error");
+    const files = (state.tplLab.excel.result && state.tplLab.excel.result.files) || [];
+    for (const f of files) {
+      if (f.fileName && f.fileName.length > 3 && text.includes(f.fileName)) {
+        toast("匿名診断にファイル名が混入したためコピーを中止しました", "error");
+        return;
+      }
+      for (const sh of f.sheets || []) {
+        for (const b of sh.blocks || []) {
+          if (b.customerName && b.customerName.length >= 2 && text.includes(b.customerName)) {
+            toast("匿名診断に客先名が混入したためコピーを中止しました", "error");
+            return;
+          }
+          if (b.customerNameRaw && b.customerNameRaw.length >= 2 && text.includes(b.customerNameRaw)) {
+            toast("匿名診断に客先名が混入したためコピーを中止しました", "error");
+            return;
+          }
+        }
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("匿名診断をコピーしました（実名なし）");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast("匿名診断をコピーしました（実名なし）");
     }
   };
 

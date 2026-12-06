@@ -14,7 +14,7 @@
     ignore: ["洗い", "仕上げ", "包装", "単価", "金額", "備考"]
   };
   const NOTE_PREFIX = /^(※|＊|\*|注意|備考|合計|小計|以上|以下|空欄|予備)/;
-  const ANALYZER = "ledger-excel-analyze/v3-merge-blank-tensu";
+  const ANALYZER = "ledger-excel-analyze/v4-diag";
 
   let _xlsxLoading = null;
 
@@ -46,20 +46,53 @@
     return String(v).trim();
   }
 
-  /** 結合範囲の親セル値を子セルへ展開した行列を返す */
+  /** 値の文字種プロファイル（実テキストは出さない） */
+  function scriptProfile(s) {
+    const t = String(s || "");
+    let kanji = 0, hira = 0, kata = 0, ascii = 0, digit = 0, other = 0, space = 0;
+    for (const ch of t) {
+      const cp = ch.codePointAt(0);
+      if (ch === " " || ch === "\u3000" || ch === "\n" || ch === "\r" || ch === "\t") space += 1;
+      else if (cp >= 0x30 && cp <= 0x39) digit += 1;
+      else if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a)) ascii += 1;
+      else if (cp >= 0x3040 && cp <= 0x309f) hira += 1;
+      else if (cp >= 0x30a0 && cp <= 0x30ff) kata += 1;
+      else if (cp >= 0x4e00 && cp <= 0x9fff) kanji += 1;
+      else other += 1;
+    }
+    return { len: t.length, kanji, hira, kata, ascii, digit, other, space, nfkcChanged: t.normalize("NFKC") !== t };
+  }
+
+  function mergeKey(m) {
+    return `R${m.s.r}C${m.s.c}:R${m.e.r}C${m.e.c}`;
+  }
+
+  /** 結合範囲の親セル値を子セルへ展開した行列＋セル種別を返す */
   function sheetToMatrix(XLSX, sheet) {
     const ref = sheet["!ref"];
-    if (!ref) return { matrix: [], merges: [] };
+    if (!ref) return { matrix: [], types: [], formulas: [], mergeFlags: [], merges: [], sheetKeys: [] };
     const range = XLSX.utils.decode_range(ref);
     const matrix = [];
+    const types = [];
+    const formulas = [];
+    const mergeFlags = [];
     for (let r = range.s.r; r <= range.e.r; r++) {
       const row = [];
+      const trow = [];
+      const frow = [];
+      const mrow = [];
       for (let c = range.s.c; c <= range.e.c; c++) {
         const addr = XLSX.utils.encode_cell({ r, c });
         const cell = sheet[addr];
         row.push(cellStr(cell && (cell.w != null ? cell.w : cell.v)));
+        trow.push(cell ? (cell.t || "?") : "z");
+        frow.push(!!(cell && cell.f));
+        mrow.push("");
       }
       matrix.push(row);
+      types.push(trow);
+      formulas.push(frow);
+      mergeFlags.push(mrow);
     }
     const merges = sheet["!merges"] || [];
     merges.forEach(m => {
@@ -69,17 +102,21 @@
       const ec = m.e.c - range.s.c;
       if (sr < 0 || sc < 0) return;
       const parent = cellStr((matrix[sr] || [])[sc]);
-      if (!parent) return;
+      const key = mergeKey({ s: { r: m.s.r, c: m.s.c }, e: { r: m.e.r, c: m.e.c } });
       for (let r = sr; r <= er && r < matrix.length; r++) {
         for (let c = sc; c <= ec; c++) {
-          if (!(matrix[r] || [])[c]) {
+          mergeFlags[r] = mergeFlags[r] || [];
+          mergeFlags[r][c] = r === sr && c === sc ? `parent:${key}` : `child:${key}`;
+          if (!(matrix[r] || [])[c] && parent) {
             matrix[r] = matrix[r] || [];
             matrix[r][c] = parent;
+            if (types[r]) types[r][c] = types[sr][sc];
           }
         }
       }
     });
-    return { matrix, merges, rangeOrigin: { r: range.s.r, c: range.s.c } };
+    const sheetKeys = Object.keys(sheet).filter(k => k.startsWith("!")).sort();
+    return { matrix, types, formulas, mergeFlags, merges, sheetKeys, rangeOrigin: { r: range.s.r, c: range.s.c } };
   }
 
   function classifyHeader(text) {
@@ -155,9 +192,40 @@
     return col;
   }
 
-  function detectBlocks2D(matrix, customerIndex, allItemKeys, getItemsForCustomer) {
+  function detectBlocks2D(matrix, customerIndex, allItemKeys, getItemsForCustomer, aux) {
+    const types = (aux && aux.types) || [];
+    const formulas = (aux && aux.formulas) || [];
+    const mergeFlags = (aux && aux.mergeFlags) || [];
+    const merges = (aux && aux.merges) || [];
     const maxR = matrix.length;
     const maxC = matrix.reduce((m, r) => Math.max(m, (r || []).length), 0);
+
+    function mergesOverlapping(r0, r1, c0, c1) {
+      return merges
+        .filter(m => !(m.e.r < r0 || m.s.r > r1 || m.e.c < c0 || m.s.c > c1))
+        .map(mergeKey);
+    }
+
+    function scanMetaDiag(top0, headerRow, metaColStart, metaColEnd) {
+      let empty = 0, label = 0, masterHit = 0, other = 0, formula = 0, mergeParent = 0, mergeChild = 0;
+      const otherProfiles = [];
+      for (let r = top0; r < headerRow; r++) {
+        for (let c = metaColStart; c <= metaColEnd; c++) {
+          const v = cellStr((matrix[r] || [])[c]);
+          const mf = ((mergeFlags[r] || [])[c]) || "";
+          if (mf.startsWith("parent:")) mergeParent += 1;
+          if (mf.startsWith("child:")) mergeChild += 1;
+          if ((formulas[r] || [])[c]) formula += 1;
+          if (!v) { empty += 1; continue; }
+          const lab = classifyHeader(v);
+          if (lab) { label += 1; continue; }
+          if (customerIndex.has(normKey(v))) { masterHit += 1; continue; }
+          other += 1;
+          if (otherProfiles.length < 8) otherProfiles.push(scriptProfile(v));
+        }
+      }
+      return { empty, label, masterHit, other, formula, mergeParent, mergeChild, otherProfiles };
+    }
 
     const anchors = [];
     for (let r = 0; r < maxR; r++) {
@@ -403,16 +471,73 @@
       const kind = classifyBlockKind(meta, itemNames.length, tensuCol);
       const customerMatched = !!meta.customerId;
       const tensuMissing = tensuCol < 0;
-      const registrable = customerMatched && !tensuMissing && itemNames.length > 0 && kind !== "blankSpare";
+      const itemsMatchedCustomer = itemMatch.filter(x => x.customerMatched).length;
+      const itemsMatchedGlobal = itemMatch.filter(x => x.globalMatched).length;
+      const itemsUnmatched = itemMatch.filter(x => !x.matched).length;
+      const itemsFullyMatchedCustomer = customerMatched && itemNames.length > 0 && itemsMatchedCustomer === itemNames.length;
+
+      let registrationStatus = "notRegistrable";
+      let registrationReason = "";
+      if (kind === "blankSpare") {
+        registrationStatus = "blankSpare";
+        registrationReason = "blank_spare";
+      } else if (!customerMatched) {
+        registrationStatus = "notRegistrable";
+        registrationReason = meta.customerNameRaw ? "customer_raw_master_mismatch" : "customer_not_found";
+      } else if (tensuMissing) {
+        registrationStatus = "notRegistrable";
+        registrationReason = "tensu_missing";
+      } else if (itemNames.length === 0) {
+        registrationStatus = "notRegistrable";
+        registrationReason = "no_items";
+      } else if (!itemsFullyMatchedCustomer) {
+        registrationStatus = "needsReview";
+        registrationReason = "customer_items_incomplete";
+      } else {
+        registrationStatus = "autoRegistrable";
+        registrationReason = "all_checks_ok";
+      }
+      const registrable = registrationStatus === "autoRegistrable";
+
+      const metaDiag = scanMetaDiag(top0, anchor.headerRow, metaColStart, metaColEnd);
+      let customerFailReason = "ok";
+      if (customerMatched) customerFailReason = "ok";
+      else if (kind === "blankSpare") customerFailReason = "blank_spare";
+      else if (meta.customerNameRaw) customerFailReason = "text_found_but_master_mismatch";
+      else if (metaDiag.other > 0) customerFailReason = "meta_has_nonempty_but_no_master_hit";
+      else if (metaDiag.label > 0 && metaDiag.other === 0) customerFailReason = "meta_labels_only_no_value";
+      else if (metaDiag.empty > 0 && metaDiag.label === 0 && metaDiag.other === 0) customerFailReason = "meta_band_all_empty";
+      else customerFailReason = "customer_not_resolved";
+
+      let tensuFailReason = "ok";
+      if (!tensuMissing) tensuFailReason = "ok";
+      else {
+        const row = matrix[anchor.headerRow] || [];
+        const rightKinds = [];
+        for (let c = contentStart + 1; c < Math.min(hardStop, contentStart + 8); c++) {
+          const v = cellStr(row[c]);
+          if (!v) rightKinds.push("empty");
+          else rightKinds.push(classifyHeader(v) || "other");
+        }
+        if (rightKinds.every(k => k === "empty")) tensuFailReason = "right_of_item_all_empty";
+        else if (rightKinds.includes("other")) tensuFailReason = "right_has_unclassified_text";
+        else tensuFailReason = "right_has_labels_but_no_tensu";
+      }
+
+      const headerCellTypes = [];
+      for (let c = contentStart; c <= colEnd; c++) {
+        headerCellTypes.push((types[anchor.headerRow] || [])[c] || "z");
+      }
 
       blocks.push({
-        startRow: Math.max(0, anchor.headerRow - 8),
+        startRow: top0,
         headerRow: anchor.headerRow,
         endRow,
         colStart: contentStart,
         colEnd,
         metaColStart,
         metaColEnd,
+        metaTopRow: top0,
         itemCol: anchor.itemCol,
         tensuCol,
         tensuMissing,
@@ -424,14 +549,26 @@
         customerSource: meta.customerSource || "",
         blockKind: kind,
         registrable,
+        registrationStatus,
+        registrationReason,
+        customerFailReason,
+        tensuFailReason,
         itemCount: itemNames.length,
         itemsMatched: itemMatch.filter(x => x.matched).length,
-        itemsUnmatched: itemMatch.filter(x => !x.matched).length,
-        itemsMatchedGlobal: itemMatch.filter(x => x.globalMatched).length,
-        itemsMatchedCustomer: itemMatch.filter(x => x.customerMatched).length,
+        itemsUnmatched,
+        itemsMatchedGlobal,
+        itemsMatchedCustomer,
+        itemsFullyMatchedCustomer,
         itemDetails: itemMatch,
         layoutFingerprint: fp,
-        headerKinds: fp
+        headerKinds: fp,
+        diag: {
+          meta: metaDiag,
+          mergesInMeta: mergesOverlapping(top0, Math.max(top0, anchor.headerRow - 1), metaColStart, metaColEnd),
+          mergesInHeader: mergesOverlapping(anchor.headerRow, anchor.headerRow, contentStart, Math.max(colEnd, contentStart + 6)),
+          headerCellTypes,
+          sameRowLedgerCount: anchors.filter(a => a.headerRow === anchor.headerRow).length
+        }
       });
     }
 
@@ -473,12 +610,17 @@
       const sheets = [];
       for (const sheetName of wb.SheetNames || []) {
         const sheet = wb.Sheets[sheetName];
-        const { matrix } = sheetToMatrix(XLSX, sheet);
-        const merges = (sheet["!merges"] || []).length;
+        const parsed = sheetToMatrix(XLSX, sheet);
+        const { matrix, types, formulas, mergeFlags, merges, sheetKeys } = parsed;
+        const mergeCount = (merges || []).length;
         const nonEmptyRows = matrix.filter(r => r.some(c => c)).length;
         const maxCols = matrix.reduce((m, r) => Math.max(m, r.length), 0);
+        const formulaCellCount = formulas.reduce((n, row) => n + row.filter(Boolean).length, 0);
+        const maybeDrawings = sheetKeys.some(k => /draw|image|vml|shape/i.test(k));
 
-        const blocks = detectBlocks2D(matrix, customerIndex, allItemKeys, getItems);
+        const blocks = detectBlocks2D(matrix, customerIndex, allItemKeys, getItems, {
+          types, formulas, mergeFlags, merges
+        });
 
         const vocabSafe = new Set();
         matrix.forEach(row => {
@@ -494,6 +636,14 @@
           });
         });
 
+        // 横方向の同時台帳数（列数固定しない設計の健全性チェック）
+        const sameRowCounts = {};
+        blocks.forEach(b => {
+          const k = String(b.headerRow);
+          sameRowCounts[k] = (sameRowCounts[k] || 0) + 1;
+        });
+        const maxLedgersPerRow = Object.values(sameRowCounts).reduce((a, b) => Math.max(a, b), 0);
+
         sheets.push({
           sheetIndex: sheets.length + 1,
           sheetAlias: `sheet_${sheets.length + 1}`,
@@ -501,7 +651,11 @@
           rowCount: matrix.length,
           colCount: maxCols,
           nonEmptyRows,
-          mergeCount: merges,
+          mergeCount,
+          formulaCellCount,
+          sheetMetaKeys: sheetKeys,
+          maybeDrawingsOrShapes: maybeDrawings,
+          maxLedgersPerRow,
           headerCandidateCount: blocks.length,
           headerVocabSafe: [...vocabSafe].sort(),
           blocks,
@@ -528,6 +682,10 @@
     let blankSpare = 0;
     let tensuMissing = 0;
     let registrable = 0;
+    let needsReview = 0;
+    let notRegistrable = 0;
+    const customerFailReasons = {};
+    const tensuFailReasons = {};
     let itemMatchedCustomer = 0;
     let itemMatchedGlobal = 0;
     let itemMatchedGlobalOnly = 0;
@@ -548,7 +706,15 @@
             if (b.customerNameRaw) custNameFoundUnmatched += 1;
           }
           if (b.tensuMissing) tensuMissing += 1;
-          if (b.registrable) registrable += 1;
+          if (b.registrationStatus === "autoRegistrable") registrable += 1;
+          else if (b.registrationStatus === "needsReview") needsReview += 1;
+          else if (b.registrationStatus !== "blankSpare") notRegistrable += 1;
+          if (b.customerFailReason) {
+            customerFailReasons[b.customerFailReason] = (customerFailReasons[b.customerFailReason] || 0) + 1;
+          }
+          if (b.tensuFailReason) {
+            tensuFailReasons[b.tensuFailReason] = (tensuFailReasons[b.tensuFailReason] || 0) + 1;
+          }
           itemMatchedCustomer += b.itemsMatchedCustomer || 0;
           itemMatchedGlobal += b.itemsMatchedGlobal || 0;
           (b.itemDetails || []).forEach(d => {
@@ -583,6 +749,11 @@
         blankSpareCount: blankSpare,
         tensuMissingCount: tensuMissing,
         registrableCount: registrable,
+        autoRegistrableCount: registrable,
+        needsReviewCount: needsReview,
+        notRegistrableCount: notRegistrable,
+        customerFailReasons,
+        tensuFailReasons,
         itemCellMatched: itemMatchedCustomer,
         itemCellMatchedGlobal: itemMatchedGlobal,
         itemCellMatchedGlobalOnly: itemMatchedGlobalOnly,
@@ -616,7 +787,13 @@
     lines.push(`customerNameFoundButMasterMismatch: ${t.customerNameFoundButUnmatched}`);
     lines.push(`blankSpareLedgers: ${t.blankSpareCount}`);
     lines.push(`tensuMissing: ${t.tensuMissingCount}`);
-    lines.push(`registrableBlocks: ${t.registrableCount}`);
+    lines.push(`autoRegistrableBlocks: ${t.autoRegistrableCount}`);
+    lines.push(`needsReviewBlocks: ${t.needsReviewCount}`);
+    lines.push(`notRegistrableBlocks: ${t.notRegistrableCount}`);
+    lines.push("--- customerFailReasons ---");
+    Object.entries(t.customerFailReasons || {}).forEach(([k, n]) => lines.push(`  ${k}: ${n}`));
+    lines.push("--- tensuFailReasons ---");
+    Object.entries(t.tensuFailReasons || {}).forEach(([k, n]) => lines.push(`  ${k}: ${n}`));
     lines.push("--- items ---");
     lines.push(`itemCellsMatchedCustomer: ${t.itemCellMatchedCustomer}`);
     lines.push(`itemCellsMatchedGlobal: ${t.itemCellMatchedGlobal}`);
@@ -648,10 +825,59 @@
     return lines.join("\n");
   }
 
+  /** セル位置・結合・失敗理由の匿名診断（実名・実品名なし） */
+  function buildAnonymousDiagnosticReport(result) {
+    if (!result) return "";
+    const lines = [];
+    lines.push("NEXUS_LEDGER_EXCEL_ANON_DIAG v1");
+    lines.push(`analyzedAt: ${result.analyzedAt}`);
+    lines.push(`analyzer: ${result.analyzer}`);
+    lines.push("NOTE: No customer/item/group/file names. Positions are 0-based.");
+    lines.push("--- totals ---");
+    const t = result.totals || {};
+    lines.push(`blocks=${t.blockCount} matched=${t.customerMatched} unknown=${t.customerUnknown} blank=${t.blankSpareCount} tensuMissing=${t.tensuMissingCount}`);
+    lines.push(`autoRegistrable=${t.autoRegistrableCount} needsReview=${t.needsReviewCount} notRegistrable=${t.notRegistrableCount}`);
+    lines.push(`nameFoundButMasterMismatch=${t.customerNameFoundButUnmatched}`);
+    lines.push("--- failReasonHistograms ---");
+    Object.entries(t.customerFailReasons || {}).forEach(([k, n]) => lines.push(`customer.${k}=${n}`));
+    Object.entries(t.tensuFailReasons || {}).forEach(([k, n]) => lines.push(`tensu.${k}=${n}`));
+    (result.files || []).forEach(f => {
+      lines.push(`--- ${f.alias} ---`);
+      (f.sheets || []).forEach(sh => {
+        lines.push(`${sh.sheetAlias}: rows=${sh.rowCount} cols=${sh.colCount} merges=${sh.mergeCount} formulas=${sh.formulaCellCount || 0} maxLedgersPerRow=${sh.maxLedgersPerRow || 0} maybeDrawings=${!!sh.maybeDrawingsOrShapes} metaKeys=${(sh.sheetMetaKeys || []).join("|") || "-"}`);
+        (sh.blocks || []).forEach((b, i) => {
+          const d = b.diag || {};
+          const md = d.meta || {};
+          lines.push(
+            `B${i + 1}: hdrR=${b.headerRow} itemC=${b.itemCol} bandC=${b.colStart}-${b.colEnd} metaR=${b.metaTopRow}-${b.headerRow - 1} metaC=${b.metaColStart}-${b.metaColEnd} sameRowLedgers=${(d.sameRowLedgerCount || 1)}`
+          );
+          lines.push(
+            `  status: kind=${b.blockKind} reg=${b.registrationStatus}/${b.registrationReason} custFail=${b.customerFailReason} tensuFail=${b.tensuFailReason} tensuCol=${b.tensuCol}`
+          );
+          lines.push(
+            `  metaCells: empty=${md.empty||0} label=${md.label||0} masterHit=${md.masterHit||0} other=${md.other||0} formula=${md.formula||0} mergeParent=${md.mergeParent||0} mergeChild=${md.mergeChild||0}`
+          );
+          lines.push(`  mergesMeta: ${(d.mergesInMeta || []).join(",") || "-"}`);
+          lines.push(`  mergesHeader: ${(d.mergesInHeader || []).join(",") || "-"}`);
+          lines.push(`  headerTypes: ${(d.headerCellTypes || []).join(">") || "-"} fp=${b.layoutFingerprint}`);
+          lines.push(
+            `  items: n=${b.itemCount} custMatch=${b.itemsMatchedCustomer||0} globalMatch=${b.itemsMatchedGlobal||0} fullCust=${!!b.itemsFullyMatchedCustomer}`
+          );
+          (md.otherProfiles || []).forEach((p, pi) => {
+            lines.push(`  otherProfile${pi + 1}: len=${p.len} kanji=${p.kanji} hira=${p.hira} kata=${p.kata} ascii=${p.ascii} digit=${p.digit} other=${p.other} space=${p.space} nfkcChanged=${p.nfkcChanged}`);
+          });
+        });
+      });
+    });
+    lines.push("--- end ---");
+    return lines.join("\n");
+  }
+
   global.LedgerExcelAnalyze = {
     loadXlsx,
     analyzeFiles,
     buildAnonymousReport,
+    buildAnonymousDiagnosticReport,
     detectBlocks2D,
     normKey
   };
