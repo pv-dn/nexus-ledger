@@ -547,7 +547,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v120-merge-diag-alias";
+const APP_BUILD = "20261206-v120b-bootfix";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -6907,11 +6907,15 @@ function renderTplLabExcel() {
   let aliasPanel = "";
   if (r && r.files) {
     const mismatches = [];
-    r.files.forEach((f, fi) => (f.sheets || []).forEach((sh, si) => (sh.blocks || []).forEach((b, bi) => {
-      if (b.customerNameRaw && !b.customerMatched && b.blockKind !== "blankSpare") {
-        mismatches.push({ fi, si, bi, raw: b.customerNameRaw });
-      }
-    }));
+    r.files.forEach((f, fi) => {
+      (f.sheets || []).forEach((sh, si) => {
+        (sh.blocks || []).forEach((b, bi) => {
+          if (b.customerNameRaw && !b.customerMatched && b.blockKind !== "blankSpare") {
+            mismatches.push({ fi, si, bi, raw: b.customerNameRaw });
+          }
+        });
+      });
+    });
     if (mismatches.length) {
       const opts = (state.customers || []).map(c =>
         `<option value="${esc(c.name)}">${esc(c.name)}</option>`
