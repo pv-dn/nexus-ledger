@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pv-dn.github.io/nexus-ledger/docs/ledger-template.schema.json",
+  "title": "NexusLedgerPaperTemplate",
+  "description": "入出荷台帳の客先別紙テンプレート（座標は用紙相対0〜1）。実名入り実データをGitに置かないこと。",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "templateId",
+    "customerId",
+    "blankImageId",
+    "page",
+    "regions",
+    "body",
+    "rows",
+    "ocr"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "templateId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "端末内一意ID"
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "客先マスタのID（試験では架空可）"
+    },
+    "customerLabel": {
+      "type": "string",
+      "description": "表示用。エクスポート時に除外する運用も可"
+    },
+    "blankImageId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "IndexedDB images ストアのキー。JSONに画像バイナリは埋め込まない"
+    },
+    "layoutId": {
+      "type": ["string", "null"],
+      "description": "将来: 座標レイアウトの共有ID（客先横断の複製用）。Phase1では省略可"
+    },
+    "layoutFingerprint": {
+      "type": ["string", "null"],
+      "description": "将来: aspect・列位置などから作るレイアウト指紋"
+    },
+    "page": {
+      "type": "object",
+      "required": ["aspect"],
+      "additionalProperties": false,
+      "properties": {
+        "aspect": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "width/height。PAPER_FORM.aspect 相当"
+        },
+        "widthPx": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "登録時ブランク画像の幅（参考）"
+        },
+        "heightPx": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "登録時ブランク画像の高さ（参考）"
+        }
+      }
+    },
+    "regions": {
+      "type": "object",
+      "required": ["itemName", "tensu"],
+      "additionalProperties": false,
+      "properties": {
+        "group": { "$ref": "#/$defs/rect" },
+        "customer": { "$ref": "#/$defs/rect" },
+        "itemName": {
+          "type": "object",
+          "required": ["x", "w"],
+          "additionalProperties": false,
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+            "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        },
+        "tensu": {
+          "type": "object",
+          "required": ["x", "w"],
+          "additionalProperties": false,
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+            "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          },
+          "description": "点数列のみ。洗い/仕上げ/包装は定義しない"
+        }
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": ["top", "rowH", "rowCount"],
+      "additionalProperties": false,
+      "properties": {
+        "top": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "本文最初の行の上端 y"
+        },
+        "rowH": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "1行の高さ（等間隔前提）"
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 80
+        }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/row" }
+    },
+    "ocr": {
+      "type": "object",
+      "required": ["skipPrintedNameOcr", "readColumns", "ignoreColumns"],
+      "additionalProperties": false,
+      "properties": {
+        "skipPrintedNameOcr": {
+          "type": "boolean",
+          "description": "true のとき印刷品名OCRを省略し rows の紐づけを使う"
+        },
+        "readColumns": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["tensu", "group", "customer"] },
+          "description": "Phase1の読取は tensu が主"
+        },
+        "ignoreColumns": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["arai", "shiage", "hoso"] },
+          "minItems": 3,
+          "uniqueItems": true,
+          "description": "常に洗い・仕上げ・包装を含める"
+        }
+      }
+    },
+    "detection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["manual", "auto", "hybrid"]
+        },
+        "confidence": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "w", "h"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": ["index", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0始まり。body.top + index*rowH が行上端"
+        },
+        "printedName": {
+          "type": "string",
+          "description": "紙に印字されている名称（照合・表示用）"
+        },
+        "itemCode": {
+          "type": ["string", "null"],
+          "description": "品目マスタコード。空行は null"
+        },
+        "itemLabel": {
+          "type": "string",
+          "description": "表示用ラベル（マスタ名のスナップショット可）"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "false なら読取スキップ"
+        }
+      }
+    }
+  }
+}

@@ -108,10 +108,21 @@ git push -u origin main
 
 GitHub リポジトリの Settings → Pages → `main` / root で公開。
 
+## 紙テンプレート方式（設計中）
+
+客先別ブランク台帳の登録・点数読取の設計は Phase 0 文書を正とする。
+
+- [`docs/ledger-template-phase0.md`](docs/ledger-template-phase0.md)
+- スキーマ: [`docs/ledger-template.schema.json`](docs/ledger-template.schema.json)
+- 架空例: [`docs/ledger-template.example.json`](docs/ledger-template.example.json)
+
+Phase 1 は IndexedDB 端末内のみ。Firestore・伝票・本番数量反映は変更しない。実画像は git に載せない。
+
 ## 変更履歴メモ
 
 | 日付 | 内容 |
 |------|------|
+| 2026-12-06 | 紙テンプレート Phase 0 設計文書 |
 | 2026-07-08 | たたき台作成・テンキー右配置 |
 | 2026-07-08 | 伝票アプリ無変更方針・伝票入力メモに切替 |
 | 2026-07-09 | マスタ編集はPC、スマホは品目追加のみ |

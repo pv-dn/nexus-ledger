@@ -6,5 +6,9 @@ package-lock.json
 scripts/trial-certs/
 local-fixtures/
 _probe_shots/
+# 実客先テンプレ／ブランク画像のエクスポート（端末から出した包。実名入りの可能性）
+local-templates/
+*.ledger-template.zip
+template-export/
 *.pfx
 *.pem

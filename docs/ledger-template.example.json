@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "templateId": "tpl_sample_demo_001",
+  "customerId": "demo-customer-001",
+  "customerLabel": "サンプル商店（架空）",
+  "blankImageId": "img_sample_demo_blank_001",
+  "layoutId": null,
+  "layoutFingerprint": null,
+  "page": {
+    "aspect": 0.8129,
+    "widthPx": 1200,
+    "heightPx": 1476
+  },
+  "regions": {
+    "group": { "x": 0.0, "y": 0.0, "w": 0.296, "h": 0.06 },
+    "customer": { "x": 0.296, "y": 0.0, "w": 0.705, "h": 0.06 },
+    "itemName": { "x": 0.0, "w": 0.296 },
+    "tensu": { "x": 0.296, "w": 0.181 }
+  },
+  "body": {
+    "top": 0.102,
+    "rowH": 0.0449,
+    "rowCount": 5
+  },
+  "rows": [
+    {
+      "index": 0,
+      "printedName": "白衣",
+      "itemCode": "DEMO-001",
+      "itemLabel": "白衣",
+      "enabled": true
+    },
+    {
+      "index": 1,
+      "printedName": "黒ズボン",
+      "itemCode": "DEMO-002",
+      "itemLabel": "黒ズボン",
+      "enabled": true
+    },
+    {
+      "index": 2,
+      "printedName": "帽子",
+      "itemCode": "DEMO-003",
+      "itemLabel": "帽子",
+      "enabled": true
+    },
+    {
+      "index": 3,
+      "printedName": "",
+      "itemCode": null,
+      "itemLabel": "",
+      "enabled": false
+    },
+    {
+      "index": 4,
+      "printedName": "",
+      "itemCode": null,
+      "itemLabel": "",
+      "enabled": false
+    }
+  ],
+  "ocr": {
+    "skipPrintedNameOcr": true,
+    "readColumns": ["tensu"],
+    "ignoreColumns": ["arai", "shiage", "hoso"]
+  },
+  "detection": {
+    "source": "manual",
+    "confidence": null
+  },
+  "createdAt": "2026-12-06T00:00:00.000Z",
+  "updatedAt": "2026-12-06T00:00:00.000Z",
+  "notes": "架空サンプル。実客先データではない。"
+}

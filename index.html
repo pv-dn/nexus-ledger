@@ -268,7 +268,20 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .master-subtab[data-master-section="customers"]{background:#e8f3fa;border-color:#9fc4de;color:#1a4a62}
 .master-subtab[data-master-section="groups"]{background:#f3eef8;border-color:#c9b8de;color:#4a3a62}
 .master-subtab[data-master-section="items"]{background:#eef8f1;border-color:#9ecbb0;color:#1a4a32}
+.master-subtab[data-master-section="templates"]{background:#fff8e8;border-color:#e0c98a;color:#5a4a20}
 .master-subtab.active{background:#1a1a2e !important;color:#e8d5b7 !important;border-color:#1a1a2e !important}
+.tpl-lab-banner{background:#fff3cd;border:1px solid #f0c36d;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.5;color:#5a4a20;margin:0 0 12px}
+.tpl-lab-banner strong{color:#8a5a00}
+.tpl-lab-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:900px){.tpl-lab-grid{grid-template-columns:1fr}}
+.tpl-lab-preview-wrap{position:relative;border:1px solid #c5d6e4;border-radius:8px;background:#f4f8fb;overflow:auto;max-height:70vh}
+.tpl-lab-preview-wrap img,.tpl-lab-preview-wrap canvas{display:block;width:100%;height:auto}
+.tpl-lab-overlay{position:absolute;inset:0;pointer-events:none}
+.tpl-lab-row{display:grid;grid-template-columns:40px 1fr 1fr 70px;gap:6px;align-items:center;margin-bottom:6px}
+.tpl-lab-row input,.tpl-lab-row select{width:100%;padding:6px 8px;font-size:13px;border:1px solid #c5d6e4;border-radius:6px;font-family:inherit}
+.tpl-lab-result{display:grid;grid-template-columns:56px 1fr 72px 88px;gap:8px;align-items:center;padding:8px;border:1px solid #e2ebf2;border-radius:8px;background:#fafcfd;margin-bottom:6px}
+.tpl-lab-result img{width:56px;height:40px;object-fit:contain;background:#fff;border:1px solid #ddd;border-radius:4px}
+.tpl-lab-warn{background:#ffebee;border:1px solid #ef9a9a;color:#b71c1c;padding:10px 12px;border-radius:8px;font-size:13px;margin:0 0 10px;line-height:1.45}
 .master-toolbar{display:flex;gap:8px;margin-bottom:10px;align-items:center}
 .master-toolbar select{flex:1;padding:10px;border:1px solid #9fc4de;border-radius:8px;font-size:14px;font-family:inherit;background:#e8f3fa}
 .master-list{display:flex;flex-direction:column;gap:6px}
@@ -328,6 +341,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 <div id="root"><div class="login-wrap"><div class="login-card"><h1>入出荷台帳</h1><p>読込中…</p></div></div></div>
 <script src="./paper-warp.js"></script>
 <script src="./paper-scanner.js"></script>
+<script src="./ledger-template-lab.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, collection, addDoc, query, orderBy, limit, getDocs, where, deleteDoc } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
@@ -493,6 +507,10 @@ const IS_STANDALONE = window.matchMedia("(display-mode: standalone)").matches ||
 /** 想定は PC / タブレット。マスタはどちらでもフル編集可 */
 function canMasterFullEdit() {
   return true;
+}
+/** 台帳テンプレ管理（Phase1: マスタ編集可＝管理者扱い。業務の入力/履歴/通常スキャンとは分離） */
+function canUseTemplateLab() {
+  return canMasterFullEdit();
 }
 let deferredInstallPrompt = null;
 
@@ -1934,6 +1952,18 @@ state = {
   masterItemCols: loadMasterItemCols(),
   masterItemZoom: loadMasterItemZoom(),
   masterForm: null,
+  /** 台帳テンプレ Lab（端末内のみ・本番保存なし） */
+  tplLab: {
+    view: "list", // list | edit | test
+    list: [],
+    draft: null,
+    blankObjectUrl: null,
+    testFileUrl: null,
+    testResults: null,
+    testBusy: false,
+    testConfirmMatch: false,
+    selectedTemplateId: ""
+  },
   groupOrder: [],
   clientOrderDirty: false,
   cycles: {},
@@ -6694,12 +6724,556 @@ function renderHistoryTab() {
   </table>`;
 }
 
+function revokeTplUrl(key) {
+  const u = state.tplLab && state.tplLab[key];
+  if (u && String(u).startsWith("blob:")) {
+    try { URL.revokeObjectURL(u); } catch {}
+  }
+  if (state.tplLab) state.tplLab[key] = null;
+}
+
+async function refreshTplLabList() {
+  if (!window.LedgerTemplateLab) return;
+  state.tplLab.list = await LedgerTemplateLab.listTemplates();
+}
+
+function newTplDraftFromPaperForm() {
+  const Lab = window.LedgerTemplateLab;
+  if (!Lab) return null;
+  const d = Lab.defaultFromPaperForm(PAPER_FORM);
+  Lab.ensureRows(d);
+  return d;
+}
+
+/** テンプレ座標のみで点数OCR（品名OCRなし・本番反映なし） */
+async function ocrTemplateTensuOnly(dataUrl, tpl, onProgress) {
+  const Tesseract = await ensureTesseract();
+  const slim = await shrinkDataUrlForOcr(dataUrl, SCANNER_OCR_MAX_EDGE);
+  const img = await loadImageFromUrl(slim.dataUrl);
+  const w = img.width;
+  const h = img.height;
+  const full = document.createElement("canvas");
+  full.width = w;
+  full.height = h;
+  full.getContext("2d").drawImage(img, 0, 0);
+  const bodyTop = Math.round(h * (tpl.body?.top ?? PAPER_FORM.bodyTop));
+  const rowH = Math.max(8, h * (tpl.body?.rowH ?? PAPER_FORM.itemRowH));
+  const tensuX0 = Math.round(w * (tpl.regions?.tensu?.x ?? PAPER_FORM.tensuX));
+  const tensuW0 = Math.max(28, Math.round(w * (tpl.regions?.tensu?.w ?? PAPER_FORM.tensuW)));
+  const tensuX = tensuX0 + Math.round(tensuW0 * LEDGER_OCR_SCOPE.tensuCropInsetL);
+  const tensuW = Math.max(18, Math.round(tensuW0 * LEDGER_OCR_SCOPE.tensuCropWidth));
+  let digitWorker;
+  try {
+    digitWorker = await Tesseract.createWorker("eng", 1);
+  } catch {
+    digitWorker = await Tesseract.createWorker("eng", 1);
+  }
+  const rowsOut = [];
+  try {
+    const enabledRows = (tpl.rows || []).filter(r => r && r.enabled);
+    const maxI = Math.max(enabledRows.length ? Math.max(...enabledRows.map(r => r.index)) + 1 : 0, tpl.body?.rowCount || 0);
+    for (let i = 0; i < maxI; i++) {
+      if (onProgress) onProgress(i / Math.max(1, maxI));
+      const meta = (tpl.rows || []).find(r => r.index === i) || { index: i, enabled: false };
+      if (!meta.enabled) continue;
+      const y = Math.round(bodyTop + i * rowH);
+      const qtyPadY = Math.round(rowH * 0.18);
+      const qtyHh = Math.max(10, Math.round(rowH * 0.62));
+      const qx = tensuX;
+      const qw = Math.max(16, tensuW);
+      const qtyCell = prepareScannerQtyCanvas(full, qx, y + qtyPadY, qw, qtyHh);
+      const thumb = qtyCell.toDataURL("image/png");
+      try {
+        await digitWorker.setParameters({
+          tessedit_char_whitelist: "0123456789",
+          classify_bln_numeric_mode: "1",
+          tessedit_pageseg_mode: "8"
+        });
+      } catch {}
+      let qtyRes = await digitWorker.recognize(qtyCell);
+      let rawText = String(qtyRes?.data?.text || "");
+      if (!parseOcrDigits(rawText).qty) {
+        try {
+          await digitWorker.setParameters({
+            tessedit_char_whitelist: "0123456789",
+            classify_bln_numeric_mode: "1",
+            tessedit_pageseg_mode: "10"
+          });
+        } catch {}
+        qtyRes = await digitWorker.recognize(qtyCell);
+        rawText = String(qtyRes?.data?.text || "");
+      }
+      let parsed = parseOcrDigits(rawText);
+      if (parsed.qty) {
+        const ink = measureBinaryInkRatio(qtyCell);
+        if (ink < (String(parsed.qty).length <= 1 ? 0.00035 : 0.0012)) parsed = { qty: "" };
+      }
+      rowsOut.push({
+        index: i,
+        itemCode: meta.itemCode || null,
+        itemLabel: meta.itemLabel || meta.printedName || "",
+        printedName: meta.printedName || "",
+        qty: parsed.qty || "",
+        raw: rawText.trim(),
+        thumb
+      });
+    }
+  } finally {
+    try { await digitWorker.terminate(); } catch {}
+  }
+  return rowsOut;
+}
+
+function renderTplLabSection() {
+  const lab = state.tplLab;
+  const banner = `<div class="tpl-lab-banner"><strong>試験・管理モード</strong> — 端末内（IndexedDB）のみ。本番の数量反映・履歴保存・Firestore には書き込みません。洗い／仕上げ／包装は読みません。実データは GitHub / 外部AI に載せないでください。</div>`;
+  if (lab.view === "edit" && lab.draft) return banner + renderTplLabEdit();
+  if (lab.view === "test") return banner + renderTplLabTest();
+  return banner + renderTplLabList();
+}
+
+function renderTplLabList() {
+  const rows = (state.tplLab.list || []).map(t => `
+    <div class="master-row">
+      <div class="master-row-body">
+        <div class="master-row-title">${esc(t.customerLabel || t.customerId || "(客先未設定)")}</div>
+        <div class="master-row-meta">${esc(t.templateId)} · 行 ${(t.rows || []).filter(r => r.enabled).length} · 更新 ${esc((t.updatedAt || "").slice(0, 19).replace("T", " "))}</div>
+      </div>
+      <div class="master-row-actions">
+        <button type="button" class="master-btn master-btn-edit" data-tpl-edit="${esc(t.templateId)}">編集</button>
+        <button type="button" class="master-btn" data-tpl-test="${esc(t.templateId)}">試験読取</button>
+        <button type="button" class="master-btn" data-tpl-export="${esc(t.templateId)}">バックアップ</button>
+        <button type="button" class="master-btn master-btn-del" data-tpl-del="${esc(t.templateId)}">削除</button>
+      </div>
+    </div>`).join("");
+  return `
+    <p class="sync-note" style="margin:0 0 10px">PCでの登録を想定。架空サンプルは <code>docs/samples/</code>。実客先はご自身で取込。</p>
+    <div class="master-toolbar-actions" style="flex-wrap:wrap;gap:8px">
+      <button type="button" class="master-add" id="tpl-new">＋ 新規テンプレート</button>
+      <button type="button" class="btn" id="tpl-import">バックアップから復元</button>
+      <button type="button" class="btn" id="tpl-load-sample">架空サンプルを読込</button>
+      <input type="file" id="tpl-import-file" accept="application/json,.json" hidden>
+    </div>
+    <div class="master-list" style="margin-top:12px">${rows || `<div class="empty" style="padding:24px">テンプレートがありません</div>`}</div>`;
+}
+
+function renderTplLabEdit() {
+  const d = state.tplLab.draft;
+  const custOpts = [`<option value="">（選択）</option>`].concat(
+    state.customers.map(c => {
+      const id = c.id || c.name;
+      const sel = d.customerId === id || d.customerId === c.name ? "selected" : "";
+      return `<option value="${esc(id)}" data-label="${esc(c.name)}" ${sel}>${esc(c.name)}</option>`;
+    })
+  ).join("");
+  const rowHtml2 = (d.rows || []).map((r, i) => {
+    const cust = state.customers.find(c => (c.id || c.name) === d.customerId || c.name === d.customerLabel);
+    const name = cust?.name || d.customerLabel || "";
+    const items = name ? customerItemRows(name) : [];
+    const o = `<option value="">（未紐づけ）</option>` + items.map(p => {
+      const code = p.code || p.name;
+      const sel = (r.itemCode && (r.itemCode === code || r.itemCode === p.name)) ? "selected" : "";
+      return `<option value="${esc(code)}" data-label="${esc(p.name)}" ${sel}>${esc(p.name)}</option>`;
+    }).join("");
+    return `<div class="tpl-lab-row">
+      <label style="font-size:12px;text-align:center"><input type="checkbox" data-tpl-en="${i}" ${r.enabled ? "checked" : ""}></label>
+      <input type="text" data-tpl-printed="${i}" value="${esc(r.printedName || "")}" placeholder="印字品名">
+      <select data-tpl-item="${i}">${o}</select>
+      <span style="font-size:11px;color:#888">行${i + 1}</span>
+    </div>`;
+  }).join("");
+  const preview = state.tplLab.blankObjectUrl
+    ? `<div class="tpl-lab-preview-wrap"><img id="tpl-blank-img" src="${esc(state.tplLab.blankObjectUrl)}" alt="blank"><canvas id="tpl-overlay" class="tpl-lab-overlay"></canvas></div>`
+    : `<div class="empty" style="padding:20px">ブランク画像未取込</div>`;
+  return `
+    <div class="master-toolbar-actions" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn" id="tpl-back-list">← 一覧</button>
+      <button type="button" class="master-add" id="tpl-save">保存（端末内）</button>
+      <button type="button" class="btn" id="tpl-to-test">このテンプレで試験読取</button>
+    </div>
+    <div class="tpl-lab-grid">
+      <div>
+        <label class="lbl">ブランク画像 / 1ページPDF</label>
+        <input type="file" id="tpl-blank-file" accept="image/*,application/pdf,.pdf">
+        <p class="sync-note" style="margin:6px 0 10px">初期枠は PAPER_FORM を流用。数値で微調整。</p>
+        <label class="lbl">客先マスタ</label>
+        <select id="tpl-customer">${custOpts}</select>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
+          <div><label class="lbl">本文上端</label><input type="number" step="0.001" id="tpl-body-top" value="${d.body.top}"></div>
+          <div><label class="lbl">行の高さ</label><input type="number" step="0.001" id="tpl-row-h" value="${d.body.rowH}"></div>
+          <div><label class="lbl">行数</label><input type="number" min="1" max="80" id="tpl-row-count" value="${d.body.rowCount}"></div>
+          <div><label class="lbl">点数X</label><input type="number" step="0.001" id="tpl-tensu-x" value="${d.regions.tensu.x}"></div>
+          <div><label class="lbl">点数W</label><input type="number" step="0.001" id="tpl-tensu-w" value="${d.regions.tensu.w}"></div>
+          <div><label class="lbl">品名X</label><input type="number" step="0.001" id="tpl-name-x" value="${d.regions.itemName.x}"></div>
+          <div><label class="lbl">品名W</label><input type="number" step="0.001" id="tpl-name-w" value="${d.regions.itemName.w}"></div>
+        </div>
+        <p class="sync-note" style="margin:10px 0 6px">行の有効化と品目紐づけ（印字名は表示用。OCRしません）</p>
+        ${rowHtml2}
+      </div>
+      <div>
+        <label class="lbl">プレビュー（青=品名 / 橙=点数）</label>
+        ${preview}
+      </div>
+    </div>`;
+}
+
+function renderTplLabTest() {
+  const list = state.tplLab.list || [];
+  const opts = [`<option value="">（テンプレ選択）</option>`].concat(
+    list.map(t => `<option value="${esc(t.templateId)}" ${state.tplLab.selectedTemplateId === t.templateId ? "selected" : ""}>${esc(t.customerLabel || t.customerId)} — ${esc(t.templateId)}</option>`)
+  ).join("");
+  const results = state.tplLab.testResults;
+  const resHtml = results
+    ? results.map(r => `
+      <div class="tpl-lab-result">
+        ${r.thumb ? `<img src="${r.thumb}" alt="tensu">` : `<div></div>`}
+        <div><div style="font-weight:700">${esc(r.itemLabel || r.printedName || "(品目)")}</div>
+          <div style="font-size:11px;color:#888">${esc(r.itemCode || "")} · raw: ${esc(r.raw || "")}</div></div>
+        <div style="font-size:22px;font-weight:800;text-align:right">${r.qty !== "" ? esc(String(r.qty)) : "—"}</div>
+        <div style="font-size:11px;color:#888">行 ${r.index + 1}</div>
+      </div>`).join("")
+    : `<div class="empty" style="padding:16px">まだ結果がありません</div>`;
+  return `
+    <div class="master-toolbar-actions" style="margin-bottom:10px">
+      <button type="button" class="btn" id="tpl-back-list">← 一覧</button>
+    </div>
+    <div class="tpl-lab-warn">異なる客先の台帳にテンプレを当てると点数が別品目に載ります。下の確認にチェックしてから実行してください。</div>
+    <label class="lbl">テンプレート</label>
+    <select id="tpl-test-select">${opts}</select>
+    <label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:13px;line-height:1.4">
+      <input type="checkbox" id="tpl-test-confirm" ${state.tplLab.testConfirmMatch ? "checked" : ""} style="margin-top:3px">
+      <span>選択したテンプレートの客先と、取り込む記入済み台帳の客先が一致していることを確認しました</span>
+    </label>
+    <label class="lbl">記入済み画像（試験）</label>
+    <input type="file" id="tpl-test-file" accept="image/*" ${state.tplLab.testBusy ? "disabled" : ""}>
+    <div style="margin:12px 0">
+      <button type="button" class="master-add" id="tpl-test-run" ${state.tplLab.testBusy ? "disabled" : ""}>${state.tplLab.testBusy ? "読取中…" : "試験読み取り開始（保存しません）"}</button>
+    </div>
+    ${state.tplLab.testFileUrl ? `<img src="${esc(state.tplLab.testFileUrl)}" alt="test" style="max-width:100%;max-height:240px;border:1px solid #c5d6e4;border-radius:8px;margin-bottom:12px">` : ""}
+    <h4 style="margin:8px 0;font-size:14px">認識結果（品目はテンプレ紐づけ / 点数のみOCR）</h4>
+    ${resHtml}`;
+}
+
+function drawTplOverlay() {
+  const img = document.getElementById("tpl-blank-img");
+  const canvas = document.getElementById("tpl-overlay");
+  const d = state.tplLab.draft;
+  if (!img || !canvas || !d || !img.naturalWidth) return;
+  const w = img.clientWidth;
+  const h = img.clientHeight;
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  const bodyTop = d.body.top * h;
+  const rowH = d.body.rowH * h;
+  const nameX = d.regions.itemName.x * w;
+  const nameW = d.regions.itemName.w * w;
+  const tensuX = d.regions.tensu.x * w;
+  const tensuW = d.regions.tensu.w * w;
+  for (let i = 0; i < d.body.rowCount; i++) {
+    const y = bodyTop + i * rowH;
+    ctx.strokeStyle = "rgba(2,136,209,.85)";
+    ctx.strokeRect(nameX, y, nameW, rowH * 0.92);
+    ctx.strokeStyle = "rgba(255,145,0,.9)";
+    ctx.strokeRect(tensuX, y, tensuW, rowH * 0.92);
+  }
+}
+
+function syncTplDraftFromForm() {
+  const d = state.tplLab.draft;
+  if (!d) return;
+  const num = id => {
+    const el = document.getElementById(id);
+    return el ? Number(el.value) : NaN;
+  };
+  if (!Number.isNaN(num("tpl-body-top"))) d.body.top = num("tpl-body-top");
+  if (!Number.isNaN(num("tpl-row-h"))) d.body.rowH = num("tpl-row-h");
+  const rc = num("tpl-row-count");
+  if (!Number.isNaN(rc) && rc >= 1) d.body.rowCount = Math.min(80, Math.round(rc));
+  if (!Number.isNaN(num("tpl-tensu-x"))) d.regions.tensu.x = num("tpl-tensu-x");
+  if (!Number.isNaN(num("tpl-tensu-w"))) d.regions.tensu.w = num("tpl-tensu-w");
+  if (!Number.isNaN(num("tpl-name-x"))) d.regions.itemName.x = num("tpl-name-x");
+  if (!Number.isNaN(num("tpl-name-w"))) d.regions.itemName.w = num("tpl-name-w");
+  const sel = document.getElementById("tpl-customer");
+  if (sel) {
+    d.customerId = sel.value;
+    const opt = sel.selectedOptions[0];
+    d.customerLabel = opt ? (opt.getAttribute("data-label") || opt.textContent || "") : "";
+  }
+  LedgerTemplateLab.ensureRows(d);
+  document.querySelectorAll("[data-tpl-en]").forEach(el => {
+    const i = +el.getAttribute("data-tpl-en");
+    if (d.rows[i]) d.rows[i].enabled = !!el.checked;
+  });
+  document.querySelectorAll("[data-tpl-printed]").forEach(el => {
+    const i = +el.getAttribute("data-tpl-printed");
+    if (d.rows[i]) d.rows[i].printedName = el.value;
+  });
+  document.querySelectorAll("[data-tpl-item]").forEach(el => {
+    const i = +el.getAttribute("data-tpl-item");
+    if (!d.rows[i]) return;
+    d.rows[i].itemCode = el.value || null;
+    const opt = el.selectedOptions[0];
+    d.rows[i].itemLabel = opt ? (opt.getAttribute("data-label") || opt.textContent || "") : "";
+    if (el.value) d.rows[i].enabled = true;
+  });
+}
+
+async function bindTplLabEvents() {
+  if (!canUseTemplateLab() || state.masterSection !== "templates") return;
+  if (!window.LedgerTemplateLab) {
+    toast("テンプレ部品の読込に失敗しました", "error");
+    return;
+  }
+  const goList = async () => {
+    state.tplLab.view = "list";
+    state.tplLab.draft = null;
+    revokeTplUrl("blankObjectUrl");
+    revokeTplUrl("testFileUrl");
+    state.tplLab.testResults = null;
+    await refreshTplLabList();
+    render();
+  };
+  const back = document.getElementById("tpl-back-list");
+  if (back) back.onclick = () => goList();
+
+  const neu = document.getElementById("tpl-new");
+  if (neu) neu.onclick = () => {
+    state.tplLab.draft = newTplDraftFromPaperForm();
+    state.tplLab.view = "edit";
+    revokeTplUrl("blankObjectUrl");
+    render();
+  };
+
+  document.querySelectorAll("[data-tpl-edit]").forEach(btn => {
+    btn.onclick = async () => {
+      const tpl = await LedgerTemplateLab.getTemplate(btn.dataset.tplEdit);
+      if (!tpl) return toast("見つかりません", "error");
+      state.tplLab.draft = JSON.parse(JSON.stringify(tpl));
+      LedgerTemplateLab.ensureRows(state.tplLab.draft);
+      revokeTplUrl("blankObjectUrl");
+      if (tpl.blankImageId) {
+        state.tplLab.blankObjectUrl = await LedgerTemplateLab.imageUrl(tpl.blankImageId);
+      }
+      state.tplLab.view = "edit";
+      render();
+      requestAnimationFrame(() => drawTplOverlay());
+    };
+  });
+  document.querySelectorAll("[data-tpl-test]").forEach(btn => {
+    btn.onclick = async () => {
+      await refreshTplLabList();
+      state.tplLab.selectedTemplateId = btn.dataset.tplTest;
+      state.tplLab.testConfirmMatch = false;
+      state.tplLab.testResults = null;
+      revokeTplUrl("testFileUrl");
+      state.tplLab.view = "test";
+      render();
+    };
+  });
+  document.querySelectorAll("[data-tpl-export]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const bundle = await LedgerTemplateLab.exportBundle(btn.dataset.tplExport);
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `ledger-template-${bundle.template.templateId}.json`;
+        a.click();
+        toast("バックアップをダウンロードしました（実データは手元で保管）");
+      } catch (e) {
+        toast(e.message || "バックアップ失敗", "error");
+      }
+    };
+  });
+  document.querySelectorAll("[data-tpl-del]").forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm("このテンプレートを端末から削除しますか？")) return;
+      await LedgerTemplateLab.deleteTemplate(btn.dataset.tplDel);
+      await refreshTplLabList();
+      render();
+      toast("削除しました");
+    };
+  });
+
+  const impBtn = document.getElementById("tpl-import");
+  const impFile = document.getElementById("tpl-import-file");
+  if (impBtn && impFile) {
+    impBtn.onclick = () => impFile.click();
+    impFile.onchange = async () => {
+      const f = impFile.files && impFile.files[0];
+      impFile.value = "";
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const bundle = JSON.parse(text);
+        await LedgerTemplateLab.importBundle(bundle);
+        await refreshTplLabList();
+        render();
+        toast("復元しました");
+      } catch (e) {
+        toast(e.message || "復元失敗", "error");
+      }
+    };
+  }
+
+  const sampleBtn = document.getElementById("tpl-load-sample");
+  if (sampleBtn) sampleBtn.onclick = async () => {
+    try {
+      const res = await fetch("./docs/samples/demo-blank.png", { cache: "no-store" });
+      if (!res.ok) throw new Error("サンプル画像がありません");
+      const blob = await res.blob();
+      const img = await LedgerTemplateLab.putImage(blob, { mime: "image/png", width: 812, height: 1000, label: "demo-blank" });
+      const d = newTplDraftFromPaperForm();
+      d.customerId = "demo-customer-001";
+      d.customerLabel = "サンプル商店（架空）";
+      d.blankImageId = img.imageId;
+      d.page = { aspect: 0.812, widthPx: 812, heightPx: 1000 };
+      // サンプルPNGの実測座標
+      d.regions.group = { x: 20 / 812, y: 20 / 1000, w: 240 / 812, h: 55 / 1000 };
+      d.regions.customer = { x: 260 / 812, y: 20 / 1000, w: 532 / 812, h: 55 / 1000 };
+      d.regions.itemName = { x: 20 / 812, w: 240 / 812 };
+      d.regions.tensu = { x: 260 / 812, w: 150 / 812 };
+      d.body = { top: 100 / 1000, rowH: 45 / 1000, rowCount: 5 };
+      d.rows = [
+        { index: 0, printedName: "白衣", itemCode: "DEMO-001", itemLabel: "白衣", enabled: true },
+        { index: 1, printedName: "黒ズボン", itemCode: "DEMO-002", itemLabel: "黒ズボン", enabled: true },
+        { index: 2, printedName: "帽子", itemCode: "DEMO-003", itemLabel: "帽子", enabled: true },
+        { index: 3, printedName: "エプロン", itemCode: "DEMO-004", itemLabel: "エプロン", enabled: true },
+        { index: 4, printedName: "", itemCode: null, itemLabel: "", enabled: false }
+      ];
+      d.notes = "架空サンプル";
+      await LedgerTemplateLab.putTemplate(d);
+      await refreshTplLabList();
+      state.tplLab.draft = d;
+      revokeTplUrl("blankObjectUrl");
+      state.tplLab.blankObjectUrl = await LedgerTemplateLab.imageUrl(img.imageId);
+      state.tplLab.view = "edit";
+      render();
+      requestAnimationFrame(() => drawTplOverlay());
+      toast("架空サンプルを登録しました");
+    } catch (e) {
+      toast(e.message || "サンプル読込失敗", "error");
+    }
+  };
+
+  const blankFile = document.getElementById("tpl-blank-file");
+  if (blankFile) blankFile.onchange = async () => {
+    const f = blankFile.files && blankFile.files[0];
+    blankFile.value = "";
+    if (!f || !state.tplLab.draft) return;
+    try {
+      toast("ブランクを取込中…");
+      const saved = await LedgerTemplateLab.ingestBlankFile(f);
+      state.tplLab.draft.blankImageId = saved.imageId;
+      state.tplLab.draft.page.widthPx = saved.width;
+      state.tplLab.draft.page.heightPx = saved.height;
+      if (saved.width && saved.height) {
+        state.tplLab.draft.page.aspect = saved.width / saved.height;
+      }
+      revokeTplUrl("blankObjectUrl");
+      state.tplLab.blankObjectUrl = await LedgerTemplateLab.imageUrl(saved.imageId);
+      render();
+      requestAnimationFrame(() => drawTplOverlay());
+      toast("ブランク画像を端末に保存しました");
+    } catch (e) {
+      toast(e.message || "取込失敗", "error");
+    }
+  };
+
+  const saveBtn = document.getElementById("tpl-save");
+  if (saveBtn) saveBtn.onclick = async () => {
+    syncTplDraftFromForm();
+    const d = state.tplLab.draft;
+    if (!d.customerId) return toast("客先を選んでください", "error");
+    if (!d.blankImageId) return toast("ブランク画像を取り込んでください", "error");
+    await LedgerTemplateLab.putTemplate(d);
+    await refreshTplLabList();
+    toast("端末内に保存しました");
+  };
+
+  const toTest = document.getElementById("tpl-to-test");
+  if (toTest) toTest.onclick = async () => {
+    syncTplDraftFromForm();
+    if (state.tplLab.draft) {
+      await LedgerTemplateLab.putTemplate(state.tplLab.draft);
+      state.tplLab.selectedTemplateId = state.tplLab.draft.templateId;
+    }
+    await refreshTplLabList();
+    state.tplLab.view = "test";
+    state.tplLab.testConfirmMatch = false;
+    render();
+  };
+
+  ["tpl-body-top", "tpl-row-h", "tpl-row-count", "tpl-tensu-x", "tpl-tensu-w", "tpl-name-x", "tpl-name-w"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.onchange = () => { syncTplDraftFromForm(); drawTplOverlay(); };
+    el.oninput = () => { syncTplDraftFromForm(); drawTplOverlay(); };
+  });
+  const cust = document.getElementById("tpl-customer");
+  if (cust) cust.onchange = () => {
+    syncTplDraftFromForm();
+    render();
+    requestAnimationFrame(() => drawTplOverlay());
+  };
+
+  const testSel = document.getElementById("tpl-test-select");
+  if (testSel) testSel.onchange = e => { state.tplLab.selectedTemplateId = e.target.value; };
+  const testConf = document.getElementById("tpl-test-confirm");
+  if (testConf) testConf.onchange = e => { state.tplLab.testConfirmMatch = !!e.target.checked; };
+  const testFile = document.getElementById("tpl-test-file");
+  if (testFile) testFile.onchange = () => {
+    const f = testFile.files && testFile.files[0];
+    revokeTplUrl("testFileUrl");
+    if (f) state.tplLab.testFileUrl = URL.createObjectURL(f);
+    state.tplLab._testFile = f || null;
+    render();
+  };
+  const testRun = document.getElementById("tpl-test-run");
+  if (testRun) testRun.onclick = async () => {
+    if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
+    const tid = state.tplLab.selectedTemplateId;
+    if (!tid) return toast("テンプレートを選んでください", "error");
+    const f = state.tplLab._testFile;
+    if (!f) return toast("記入済み画像を選んでください", "error");
+    const tpl = await LedgerTemplateLab.getTemplate(tid);
+    if (!tpl) return toast("テンプレートがありません", "error");
+    state.tplLab.testBusy = true;
+    render();
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error);
+        fr.readAsDataURL(f);
+      });
+      const rows = await ocrTemplateTensuOnly(dataUrl, tpl, p => {
+        /* progress optional */
+      });
+      state.tplLab.testResults = rows;
+      toast(`試験読取完了（${rows.filter(r => r.qty !== "").length} 件に点数）— 保存していません`);
+    } catch (e) {
+      toast(e.message || "試験読取失敗", "error");
+    } finally {
+      state.tplLab.testBusy = false;
+      render();
+    }
+  };
+
+  requestAnimationFrame(() => drawTplOverlay());
+}
+
 function renderMasterTab() {
   const fullEdit = canMasterFullEdit();
   const section = fullEdit ? state.masterSection : "items";
   const customerSection = section === "customers";
   const groupSection = section === "groups";
   const itemSection = section === "items";
+  const templateSection = section === "templates" && canUseTemplateLab();
   const grouped = customersGrouped();
   const custRows = grouped.map(({ group, customers }) => {
     const rows = customers.map((c, gi) => {
@@ -6778,7 +7352,9 @@ function renderMasterTab() {
   const note = "客先・グループ・品目を管理できます。伝票アプリのマスタは変更しません。";
 
   let body = "";
-  if (customerSection) {
+  if (templateSection) {
+    body = renderTplLabSection();
+  } else if (customerSection) {
     body = `
       <div class="master-toolbar-actions">
         <button type="button" class="master-add" id="master-add-customer">＋ 客先を追加</button>
@@ -6832,6 +7408,7 @@ function renderMasterTab() {
         <button type="button" class="master-subtab${customerSection ? " active" : ""}" data-master-section="customers">客先</button>
         <button type="button" class="master-subtab${groupSection ? " active" : ""}" data-master-section="groups">グループ</button>
         <button type="button" class="master-subtab${itemSection ? " active" : ""}" data-master-section="items">品目</button>
+        ${canUseTemplateLab() ? `<button type="button" class="master-subtab${templateSection ? " active" : ""}" data-master-section="templates">台帳テンプレート管理</button>` : ""}
       </div>` : ""}
       ${body}
     </div>`;
@@ -7532,11 +8109,18 @@ function render() {
 
   if (state.tab === 2) {
     document.querySelectorAll("[data-master-section]").forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         state.masterSection = btn.dataset.masterSection;
+        if (state.masterSection === "templates") {
+          try { await refreshTplLabList(); } catch (e) { console.warn(e); }
+          state.tplLab.view = "list";
+        }
         render();
       };
     });
+    if (state.masterSection === "templates") {
+      bindTplLabEvents().catch(e => console.warn(e));
+    }
     const addCust = document.getElementById("master-add-customer");
     if (addCust) addCust.onclick = () => openMasterCustomerForm("add");
     const sortCust = document.getElementById("master-sort-customers");
