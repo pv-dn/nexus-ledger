@@ -288,8 +288,31 @@ v120で `custItemsRaw`（その客先のマスタ品目行数）を診断に出�
 ### 原因
 
 `renderTplLabExcel` に追加した名称差パネル用 `forEach` の括弧不足（構文エラー）。  
-module script 全体がパース不能 → `#root` の初期「読込中…」から進まない。localStorage・SW本体・マスタは無関係。
+module script 全体がパース不能 → `#root` の初期「読込中…」から進まない。  
+localStorage・SW・マスタ・Firestore は無関係。試験機能の**構文**が本体 JS と同じファイルにあるため業務起動まで止めた。
 
-### 対応
+### 復旧
 
-括弧をブロック形式に直して構文チェック。SW を v120b に上げてキャッシュ更新。Excel開発は中断のまま起動復旧を優先。
+1. 括弧をブロック形式に修正  
+2. `node scripts/verify-boot-parse.mjs` / `verify-boot-smoke.mjs` で確認  
+3. SW を `v120b-bootfix` に上げて門番デプロイ  
+4. 端末はハード再読込で新 SW を取得  
+
+### 再発防止（少工数・大規模改修なし）
+
+| 対策 | やり方 |
+|------|--------|
+| 構文チェック自動化 | `npm run verify:boot` / `npm run predeploy`（module 抽出＋`node --check`＋シェルJS） |
+| 起動〜入力画面 | `scripts/verify-boot-smoke.mjs`（読込中で止まらないこと） |
+| 主要回帰（任意） | `PREDEPLOY_CORE=1` で `verify-tpl-backup` 等を追加 |
+| 失敗時はデプロイしない | `npm run deploy:gate` → **predeploy-check 成功後のみ** build-site + wrangler |
+| 試験機能の波及低減 | 重い試験は別ファイル維持。本体 `index.html` に足すときは **必ず predeploy**。Excel長い検証は必須ゲートに入れない |
+| 切り戻し | 直近正常の commit（例: v119 `5a2c6a2`）の `index.html`/`sw.js`/関連js を戻す → SW 名を新しくして門番再デプロイ。端末データ・Firestoreは触らない |
+
+運用ルール（合意案）:
+
+1. 門番へ出す前は `npm run predeploy`（または `deploy:gate`）  
+2. Excel解析など試験中の長い verify は開発用。本番ゲートは起動＋構文を最優先  
+3. 切り戻し時は「どの APP_BUILD が正常だったか」を学習ログ／コミットメッセージに残す  
+
+実装: `scripts/predeploy-check.mjs` / `scripts/deploy-ledger-gate.mjs` / package.json の `predeploy`・`deploy:gate`。

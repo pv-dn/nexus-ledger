@@ -19,8 +19,8 @@ if (r.status !== 0) {
   console.error("NG parse", r.stderr || r.stdout);
   process.exit(1);
 }
-if (!html.includes("v120b-bootfix") && !html.includes("APP_BUILD")) {
-  console.error("NG unexpected build");
+if (!/const APP_BUILD\s*=/.test(html)) {
+  console.error("NG APP_BUILD missing");
   process.exit(1);
 }
 console.log("OK module script parses");
