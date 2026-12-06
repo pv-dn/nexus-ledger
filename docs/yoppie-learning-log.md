@@ -316,3 +316,8 @@ localStorage・SW・マスタ・Firestore は無関係。試験機能の**構文
 3. 切り戻し時は「どの APP_BUILD が正常だったか」を学習ログ／コミットメッセージに残す  
 
 実装: `scripts/predeploy-check.mjs` / `scripts/deploy-ledger-gate.mjs` / package.json の `predeploy`・`deploy:gate`。
+
+### ルール化（2026-12-06 合意）
+
+- 門番デプロイは原則 **`npm run deploy:gate` 必須**。検査失敗時は非公開。直接デプロイによる検査回避は禁止。
+- 明記先: `PROJECT.md`、Cursor `ledger-gate-deploy.mdc`（台帳）、`deploy-precheck-pattern.mdc`（他アプリ再利用テンプレ）、`deploy-after-fixes.mdc`（台帳分岐）。

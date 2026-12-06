@@ -61,11 +61,35 @@
 
 ## 本番 URL
 
-https://pv-dn.github.io/nexus-ledger/
+- **会社運用（正）**: https://nexus-apps.nexus-office.workers.dev/ledger/（門番）
+- GitHub Pages: https://pv-dn.github.io/nexus-ledger/（補助。会社画面の入口ではない）
 
 ## リポジトリ
 
 https://github.com/pv-dn/nexus-ledger
+
+## 門番デプロイ（必須ルール）
+
+会社向け反映は **門番**。原則として次だけを使う:
+
+```powershell
+cd "C:\Users\e--yo\Apps\入出荷台帳"
+npm run deploy:gate
+```
+
+| ルール | 内容 |
+|--------|------|
+| 正規ルート | `npm run deploy:gate`（内部で predeploy → build-site → wrangler） |
+| 検査失敗 | **公開しない** |
+| 禁止 | `predeploy` を飛ばした直接 `wrangler deploy` / 検査回避 |
+| 検査のみ | `npm run predeploy`（起動構文＋入力画面スモーク） |
+| 追加回帰 | `PREDEPLOY_CORE=1` を付けてから deploy:gate |
+
+完了報告には「GitHub push」「門番は deploy:gate」「predeploy PASS」を書く。
+
+切り戻し: 正常 commit のシェルを戻す → `APP_BUILD` / SW 名を新しくする → 再度 `npm run deploy:gate`。マスタ・Firestore・端末業務データは触らない。
+
+再利用テンプレ（他アプリ展開用）: Cursor ルール `deploy-precheck-pattern.mdc` / 台帳固有は `ledger-gate-deploy.mdc`。
 
 ## 同時利用
 
@@ -95,18 +119,14 @@ firebase deploy --only firestore:rules --project pourvoussystem
 
 `Apps\Cursor用\workspaces\入出荷台帳.code-workspace`
 
-## デプロイ（GitHub Pages）
+## デプロイ手順の役割分担
 
-```powershell
-cd "C:\Users\e--yo\Apps\入出荷台帳"
-git init
-git remote add origin https://github.com/pv-dn/nexus-ledger.git
-git add index.html manifest.webmanifest README.md PROJECT.md .gitignore
-git commit -m "入出荷台帳 初回"
-git push -u origin main
-```
+| 先 | コマンド | 備考 |
+|----|----------|------|
+| GitHub（ソース） | `git push` | Pages は補助 |
+| **門番（会社画面）** | **`npm run deploy:gate`** | **必須・検査スキップ禁止** |
 
-GitHub リポジトリの Settings → Pages → `main` / root で公開。
+旧 GitHub Pages 初回手順は履歴用。日常の本番反映は門番の `deploy:gate` のみ。
 
 ## 紙テンプレート方式
 
@@ -123,6 +143,7 @@ Firestore・伝票・本番数量反映は変更しない。実画像・実Excel
 
 | 日付 | 内容 |
 |------|------|
+| 2026-12-06 | 門番は `npm run deploy:gate` 必須（predeploy 失敗時は非公開） |
 | 2026-12-06 | 紙テンプレート Phase 0 設計文書 |
 | 2026-07-08 | たたき台作成・テンキー右配置 |
 | 2026-07-08 | 伝票アプリ無変更方針・伝票入力メモに切替 |
