@@ -755,3 +755,42 @@ B月Excelで品目「個別確認」91件。500客先規模では1件ずつ確�
 
 - `APP_BUILD` / SW: `20261207-v128-e2e-rehearsal`
 - 門番: `npm run deploy:gate`
+
+---
+
+## 2026-12-07 — v129 デモ数量反映の画面バグ修正（人手試験対応）
+
+### 再現（ユーザー報告）
+
+demo=1 で架空結果→白衣 1→5 訂正→「訂正を確定→数量反映→入力へ」:
+
+1. テンプレ一覧に戻る（入力へ行かない）
+2. 手動で入力タブへ行くと数量は正しい
+3. 客先未選択／プルダウン空／グループなし
+
+### 原因
+
+1. **タブ誤設定**: `state.tab = "input"`（文字列）。正は `0`（入力）/`1`/`2`。文字列だと `tab===0` が偽でマスタ画面のまま → `tplLab.view="list"` で一覧に見える
+2. **デモマスタ空**: `?demo=1` は伝票ブリッジ／キャッシュ頼みで、空のときシードせず。架空テンプレ客先「サンプル商店（架空）」が `state.customers` に無い → 数量だけ仮反映・プルダウン空
+
+### 修正（最小・デモ隔離のみ）
+
+- `state.tab = 0` に修正＋数量反映後に `custGroup` も合わせる
+- `ensureDemoMasterSeed` / `ensureTplCustomerInDemoMaster`（IS_DEMO のみ。本番マスタ・Firestore 非接触）
+- 架空サンプル読込時もデモ客先・品目を紐づけ
+- `issueToSlip`: マスタ未登録客先は送信拒否
+- 伝票デモ連動: `pushMastersToSlipBridge`（`primus_demo_v14`）
+
+### 試験
+
+- `npm run verify:e2e-fiction-ui` … 実クリック相当（架空→訂正5→反映→入力タブ・客先・送信ペイロード）
+- `npm run verify:e2e-fiction` … 既存パイプライン回帰
+
+### やらなかったこと
+
+- purims / primussystem / 販売済み伝票の変更
+- 本番 `v14_primus`・本番キューへの書き込み
+
+### 版
+
+- `APP_BUILD` / SW: `20261207-v129-demo-master-nav`

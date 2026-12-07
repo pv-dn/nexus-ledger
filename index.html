@@ -548,7 +548,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v128-e2e-rehearsal";
+const APP_BUILD = "20261207-v129-demo-master-nav";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -761,9 +761,21 @@ function registerServiceWorkerLater() {
 }
 
 const DEMO_CUSTOMERS = [
-  { id: "D01", name: "客先A", group: "グループ1" },
-  { id: "D02", name: "客先B", group: "グループ2" },
-  { id: "D03", name: "客先C", group: "グループ3" }
+  { id: "D01", name: "客先A", group: "グループ1", groups: ["グループ1"] },
+  { id: "D02", name: "客先B", group: "グループ2", groups: ["グループ2"] },
+  { id: "D03", name: "客先C", group: "グループ3", groups: ["グループ3"] },
+  { id: "DEMO-C001", name: "サンプル商店（架空）", group: "デモ試験", groups: ["デモ試験"] },
+  { id: "DEMO-C002", name: "試験商事（架空）", group: "デモ試験", groups: ["デモ試験"] }
+];
+
+/** 架空テンプレ用の品目（デモ隔離のみ。本番マスタには書かない） */
+const DEMO_FICTION_PRICES = [
+  { customer: "サンプル商店（架空）", code: "DEMO-001", name: "白衣", yomi: "はくい" },
+  { customer: "サンプル商店（架空）", code: "DEMO-002", name: "黒ズボン", yomi: "くろずぼん" },
+  { customer: "サンプル商店（架空）", code: "DEMO-003", name: "帽子", yomi: "ぼうし" },
+  { customer: "サンプル商店（架空）", code: "DEMO-004", name: "エプロン", yomi: "えぷろん" },
+  { customer: "試験商事（架空）", code: "DEMO-B-001", name: "白衣", yomi: "はくい" },
+  { customer: "試験商事（架空）", code: "DEMO-B-002", name: "エプロン", yomi: "えぷろん" }
 ];
 
 const UNGROUPED_LABEL = "未分類";
@@ -1546,6 +1558,11 @@ async function issueToSlip() {
     return;
   }
   if (!state.customer) { toast("客先を選択してください", "error"); return; }
+  const customerKnown = (state.customers || []).some(c => c.name === state.customer);
+  if (!customerKnown) {
+    toast("客先がマスタ未登録のため送信できません。マスタまたはデモ種を確認してください", "error");
+    return;
+  }
   if (!state.lotNo) { toast("ロット番号を選んでください", "error"); return; }
   const held = state.items.filter(it => Number(it.outQty) > 0 && (it.sendHold || !String(it.code || "").trim()));
   const items = state.items
@@ -5676,6 +5693,99 @@ function fillDemoYomiIfMissing() {
   });
 }
 
+/** デモ隔離専用: 客先・グループ・架空品目が空なら種を入れる（本番マスタ非接触） */
+function ensureDemoMasterSeed() {
+  if (!IS_DEMO) return false;
+  let changed = false;
+  if (!(state.customers || []).length) {
+    state.customers = DEMO_CUSTOMERS.map(normalizeCustomer).filter(c => c.name);
+    changed = true;
+  } else {
+    for (const seed of DEMO_CUSTOMERS) {
+      if (!(state.customers || []).some(c => c.name === seed.name)) {
+        state.customers.push(normalizeCustomer(seed));
+        changed = true;
+      }
+    }
+  }
+  if (!(state.prices || []).length) {
+    state.prices = normalizeMasterItems([...DEMO_PRICES, ...DEMO_FICTION_PRICES]);
+    changed = true;
+  } else {
+    for (const seed of DEMO_FICTION_PRICES) {
+      const exists = (state.prices || []).some(p =>
+        p.customer === seed.customer && (p.code === seed.code || p.name === seed.name)
+      );
+      if (!exists) {
+        state.prices.push({ ...seed });
+        changed = true;
+      }
+    }
+    state.prices = normalizeMasterItems(state.prices);
+  }
+  if (!(state.groupOrder || []).length) {
+    state.groupOrder = normalizeGroupOrder(["グループ1", "グループ2", "グループ3", "デモ試験"]);
+    changed = true;
+  } else if (!state.groupOrder.includes("デモ試験")) {
+    state.groupOrder = normalizeGroupOrder([...state.groupOrder, "デモ試験"]);
+    changed = true;
+  }
+  if (changed) {
+    syncGroupOrderFromCustomers();
+    cacheLedgerMaster();
+    pushMastersToSlipBridge();
+  }
+  return changed;
+}
+
+/**
+ * テンプレ客先・品目をデモマスタへ不足分だけ足す（既存は上書きしない）。
+ * 本番モードでは何もしない。
+ */
+function ensureTplCustomerInDemoMaster(tpl) {
+  if (!IS_DEMO || !tpl) return null;
+  ensureDemoMasterSeed();
+  const name = String(tpl.customerLabel || "").trim();
+  if (!name) return null;
+  let cust = (state.customers || []).find(c =>
+    c.name === name || String(c.id) === String(tpl.customerId || "")
+  );
+  if (!cust) {
+    cust = normalizeCustomer({
+      id: String(tpl.customerId || nextCustomerId()),
+      name,
+      group: "デモ試験",
+      groups: ["デモ試験"]
+    });
+    state.customers.push(cust);
+  }
+  if (!state.groupOrder.includes("デモ試験")) {
+    state.groupOrder = normalizeGroupOrder([...state.groupOrder, "デモ試験"]);
+  }
+  const rows = (tpl.rows || []).filter(r => r && r.enabled && (r.itemCode || r.itemLabel || r.printedName));
+  for (const r of rows) {
+    const code = String(r.itemCode || "").trim();
+    const itemName = String(r.itemLabel || r.printedName || "").trim();
+    if (!itemName && !code) continue;
+    const exists = (state.prices || []).some(p =>
+      p.customer === cust.name && ((code && p.code === code) || (itemName && p.name === itemName))
+    );
+    if (!exists) {
+      state.prices.push({
+        customer: cust.name,
+        code: code || "",
+        name: itemName || code,
+        yomi: ""
+      });
+    }
+  }
+  state.prices = normalizeMasterItems(state.prices);
+  syncGroupOrderFromCustomers();
+  cacheLedgerMaster();
+  pushMastersToSlipBridge();
+  return cust;
+}
+
 /** 自社版の古い端末キャッシュだけ捨てる。クラウド共有は消さない（伝票バックアップを潰さない） */
 async function purgeLegacyCompanyMasterOnce() {
   const mark = "lg_purge_company_master_v4";
@@ -5704,11 +5814,13 @@ async function loadLedgerMaster() {
           state.groupOrder = [];
         }
       }
+      // demo クラウドは任意。空や失敗でも端末シードで続行（本番 sharedMasters は触らない）
+      try { await pullSharedMastersCloud(); } catch (e) { console.warn(e); }
+      ensureDemoMasterSeed();
       fillDemoYomiIfMissing();
       state.prices = normalizeMasterItems(state.prices);
       syncGroupOrderFromCustomers();
       pushMastersToSlipBridge();
-      await pullSharedMastersCloud();
       return;
     }
     // 仮運用（SKIP_LOGIN）: 自社キャッシュを読まず、共有が空なら空のまま
@@ -6823,21 +6935,29 @@ function makeFictionalTplReadResults(tpl, qtyByIndex) {
 function applyTplLabResultsToLedgerInput(tpl, results) {
   if (!tpl) return { filled: 0, held: 0 };
   const byIndex = Object.fromEntries((results || []).map(r => [r.index, r]));
-  const custName = tpl.customerLabel || tpl.customerId || "";
-  const cust = (state.customers || []).find(c =>
+  const custName = String(tpl.customerLabel || tpl.customerId || "").trim();
+  // デモではテンプレ客先・品目をマスタへ不足分だけ足してから紐づける
+  const ensured = ensureTplCustomerInDemoMaster(tpl);
+  let cust = ensured || (state.customers || []).find(c =>
     String(c.id) === String(tpl.customerId) || c.name === tpl.customerLabel || c.name === custName
   );
   if (cust) {
     state.customer = cust.name;
+    state.custGroup = groupOfCustomer(cust.name);
     loadCustomerItems(cust.name);
-  } else {
-    state.customer = custName || "（試験客先）";
+    applyCycleDeliveryDate(cust.name);
+  } else if (custName) {
+    // 本番でマスタ未登録のときは数量だけ仮反映。送信は issueToSlip で拒否
+    state.customer = custName;
     state.items = (tpl.rows || []).filter(r => r && r.enabled).map(r => ({
       code: r.itemCode || "",
       name: r.itemLabel || r.printedName || "",
       inQty: "",
       outQty: ""
     }));
+  } else {
+    state.customer = "";
+    state.items = [];
   }
   let filled = 0;
   let held = 0;
@@ -6864,7 +6984,8 @@ function applyTplLabResultsToLedgerInput(tpl, results) {
   if (!state.lotNo) state.lotNo = "1";
   ensureLotPersists();
   setRightPaneMode("manual");
-  state.tab = "input";
+  // タブは数値（0=入力 / 1=履歴 / 2=マスタ）。文字列だとマスタ一覧のまま残る
+  state.tab = 0;
   state.tplLab.view = "list";
   return { filled, held };
 }
@@ -7226,10 +7347,13 @@ function confirmTplLabResultRow(row, opts) {
 
 /** 送信ペイロード形のみ（Firestore 非接触）。purims buildItemsFromLedgerPending と同じ items 形 */
 function buildDemoIssuePayloadFromState() {
+  const customerKnown = !!(state.customer && (state.customers || []).some(c => c.name === state.customer));
   const held = (state.items || []).filter(it => Number(it.outQty) > 0 && (it.sendHold || !String(it.code || "").trim()));
-  const items = (state.items || [])
-    .filter(it => Number(it.outQty) > 0 && !it.sendHold && String(it.code || "").trim())
-    .map(it => ({ code: it.code, name: it.name, qty: Number(it.outQty) }));
+  const items = customerKnown
+    ? (state.items || [])
+      .filter(it => Number(it.outQty) > 0 && !it.sendHold && String(it.code || "").trim())
+      .map(it => ({ code: it.code, name: it.name, qty: Number(it.outQty) }))
+    : [];
   const payload = {
     client: state.customer,
     deliveryDate: state.deliveryDate || todayInput(),
@@ -7242,7 +7366,7 @@ function buildDemoIssuePayloadFromState() {
   };
   // purims 取込後の形（biko は空・PC側で補完）
   const purimsItems = items.map(it => ({ code: it.code || "---", name: it.name || "", qty: Number(it.qty) || 0, biko: "" }));
-  return { payload, heldCount: held.length, purimsItems };
+  return { payload, heldCount: held.length, purimsItems, customerKnown, blockedUnregisteredCustomer: !customerKnown };
 }
 
 /** 総合試験・検証スクリプト用（本番業務UIからは使わない） */
@@ -7251,12 +7375,17 @@ window.LedgerE2E = {
   applyTplLabResultsToLedgerInput,
   confirmTplLabResultRow,
   buildDemoIssuePayloadFromState,
+  ensureDemoMasterSeed,
+  ensureTplCustomerInDemoMaster,
   buildLedgerMigrationPack,
   restoreLedgerMigrationPack,
   issueToSlip,
   getInputSnapshot: () => ({
     customer: state.customer,
     lotNo: state.lotNo,
+    tab: state.tab,
+    customers: (state.customers || []).map(c => c.name),
+    groups: [...(state.groupOrder || [])],
     items: (state.items || []).map(it => ({
       code: it.code,
       name: it.name,
@@ -8771,6 +8900,7 @@ async function bindTplLabEvents() {
       ];
       d.notes = "架空サンプル";
       await LedgerTemplateLab.putTemplate(d);
+      ensureTplCustomerInDemoMaster(d);
       await refreshTplLabList();
       state.tplLab.draft = d;
       revokeTplUrl("blankObjectUrl");
@@ -8778,7 +8908,7 @@ async function bindTplLabEvents() {
       state.tplLab.view = "edit";
       render();
       requestAnimationFrame(() => drawTplOverlay());
-      toast("架空サンプルを登録しました");
+      toast("架空サンプルを登録しました（デモ客先・品目も紐づけ済み）");
     } catch (e) {
       toast(e.message || "サンプル読込失敗", "error");
     }

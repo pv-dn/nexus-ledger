@@ -118,7 +118,8 @@ Cursor ルール: `ledger-minimal-ops.mdc`（常時適用）／品目R規則: `l
 | **隔離試験** | 台帳・伝票とも URL に `?demo=1` → `ledgerIssuePending_demo` / `v14_demo` / `primus_demo_*`。本番履歴・請求・マスタに書かない |
 | **架空読取** | テンプレ Lab「架空の読み取り結果を入れる」→ 確認訂正 →「数量反映→入力へ」→ 既存「伝票へ」。ScanSnap後は画像OCRに差し替え（結果の形は同じ） |
 | **未確定** | 色・寸法／コードなしは `sendHold`。確認チェック後のみ送信可。のれん備考はPC側補完（`biko:''`） |
-| **自動試験** | `npm run verify:e2e-fiction`（demo 隔離・Firestore 非接触）。印刷プレビューのみ purims `?demo=1` で人手 |
+| **自動試験** | `npm run verify:e2e-fiction` / `verify:e2e-fiction-ui`（demo 隔離・Firestore 非接触）。印刷プレビューのみ purims `?demo=1` で人手 |
+| **デモマスタ** | `?demo=1` 起動時に客先A〜C＋架空客先をシード。数量反映でテンプレ客先を入力へ渡す（`tab=0`） |
 
 ## 運用フロー
 
