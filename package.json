@@ -8,6 +8,7 @@
     "verify:boot": "node scripts/verify-boot-parse.mjs && node scripts/verify-boot-smoke.mjs",
     "verify:e2e-fiction": "node scripts/verify-e2e-fiction-pipeline.mjs",
     "verify:e2e-fiction-ui": "node scripts/verify-e2e-fiction-ui.mjs",
+    "verify:e2e-lot-basket": "node scripts/verify-e2e-lot-basket.mjs",
     "predeploy": "node scripts/predeploy-check.mjs",
     "deploy:gate": "node scripts/deploy-ledger-gate.mjs"
   },

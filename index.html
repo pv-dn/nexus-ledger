@@ -129,6 +129,21 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .btn-issue{background:#1a4a62;color:#fff;border:none;position:relative;min-height:48px}
 .btn-issue .soon{display:block;font-size:calc(10px * var(--ui-scale, 1));font-weight:600;opacity:.85;margin-top:2px;letter-spacing:.02em}
 .btn-issue:disabled{opacity:.72;cursor:not-allowed}
+.btn-lot-accum{background:#0f6e56;color:#fff;border:none;min-height:48px}
+.btn-lot-batch{background:#0b5cab;color:#fff;border:none;min-height:48px}
+.btn-lot-accum:disabled,.btn-lot-batch:disabled{opacity:.72;cursor:not-allowed}
+.lot-basket-panel{border:1px solid #d5e3ef;border-radius:10px;background:#f7fbfe;padding:8px 9px;display:flex;flex-direction:column;gap:6px;font-size:calc(11px * var(--ui-scale, 1));color:#1a4a62}
+.lot-basket-panel strong{font-size:calc(12px * var(--ui-scale, 1))}
+.lot-basket-stats{display:flex;flex-wrap:wrap;gap:4px 8px;line-height:1.35}
+.lot-basket-stats span{white-space:nowrap}
+.lot-basket-list{max-height:120px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.lot-basket-row{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#fff;border:1px solid #e3edf5}
+.lot-basket-row .meta{flex:1;min-width:0;line-height:1.35}
+.lot-basket-row .st{font-weight:800;font-size:10px}
+.lot-basket-row .acts{display:flex;flex-direction:column;gap:3px}
+.lot-basket-row button{font-size:10px;padding:3px 6px;min-height:28px;border-radius:6px;border:1px solid #c5d6e4;background:#eef5fa;color:#1a4a62;cursor:pointer;font-family:inherit;font-weight:700}
+.lot-basket-row button.danger{border-color:#e0b4b4;background:#fff5f5;color:#a33}
+.lot-basket-hint{font-size:10px;color:#5a7a90;line-height:1.4;margin:0}
 .numpad-target{font-size:calc(12px * var(--ui-scale, 1));color:#666;text-align:center;line-height:1.5;min-height:calc(32px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numpad-target strong{color:#1a1a2e}
 .numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(7px * var(--ui-scale, 1));flex-shrink:0}
@@ -548,7 +563,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v129-demo-master-nav";
+const APP_BUILD = "20261207-v130-lot-basket-a";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -1615,6 +1630,516 @@ async function issueToSlip() {
 }
 /** @deprecated 旧名互換 */
 function issueToSlipDemo() { return issueToSlip(); }
+
+/* ========== ロット蓄積バスケット（段階A）==========
+ * 端末保持 → 確認済のみ一括送信。1客先(+納品日+ロット)＝送信時1キュー文書（複数紙はマージ）。
+ * 伝票アプリ改修なし。PCのロット一括発行をそのまま使う。
+ */
+const LOT_BASKET_KEY = IS_DEMO ? "lg_lot_basket_demo_v1" : "lg_lot_basket_v1";
+/** デモ用: 複数客先の送信結果を端末でも保持（1件枠ブリッジの補完。試験・復旧用） */
+const DEMO_ISSUE_QUEUE_KEY = "primus_demo_issue_queue_v1";
+let _lotBasketSendBusy = false;
+let _issueTransport = null; // 試験用に差し替え可
+
+function newLotId() {
+  try {
+    if (crypto && crypto.randomUUID) return crypto.randomUUID();
+  } catch {}
+  return "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function loadLotBasketStore() {
+  try {
+    const raw = localStorage.getItem(LOT_BASKET_KEY);
+    if (!raw) return { version: 1, lots: {} };
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== "object") return { version: 1, lots: {} };
+    if (!d.lots || typeof d.lots !== "object") d.lots = {};
+    d.version = 1;
+    return d;
+  } catch {
+    return { version: 1, lots: {} };
+  }
+}
+
+function saveLotBasketStore(store) {
+  try {
+    localStorage.setItem(LOT_BASKET_KEY, JSON.stringify(store || { version: 1, lots: {} }));
+  } catch (e) {
+    console.warn("saveLotBasketStore", e);
+    toast("蓄積の端末保存に失敗しました（容量不足の可能性）", "error");
+  }
+}
+
+function getLotBasketEntries(lotNo) {
+  const lot = String(lotNo || state.lotNo || "").trim();
+  if (!lot) return [];
+  const store = loadLotBasketStore();
+  const rows = (store.lots[lot] && Array.isArray(store.lots[lot].entries)) ? store.lots[lot].entries : [];
+  return rows.slice();
+}
+
+function setLotBasketEntries(lotNo, entries) {
+  const lot = String(lotNo || "").trim();
+  if (!lot) return;
+  const store = loadLotBasketStore();
+  store.lots[lot] = {
+    lotNo: lot,
+    updatedAt: new Date().toISOString(),
+    entries: Array.isArray(entries) ? entries : []
+  };
+  saveLotBasketStore(store);
+}
+
+/** 起動時: sending のまま残った行は結果不明 → uncertain（自動再送しない） */
+function recoverLotBasketUncertainStates() {
+  const store = loadLotBasketStore();
+  let changed = false;
+  Object.keys(store.lots || {}).forEach(lot => {
+    const pack = store.lots[lot];
+    if (!pack || !Array.isArray(pack.entries)) return;
+    pack.entries.forEach(e => {
+      if (e && e.status === "sending") {
+        e.status = "uncertain";
+        e.lastError = e.lastError || "送信結果不明（途中終了の可能性）。重複に注意";
+        e.updatedAt = new Date().toISOString();
+        changed = true;
+      }
+    });
+  });
+  if (changed) saveLotBasketStore(store);
+  return changed;
+}
+
+function lotBasketBaseKey(client, deliveryDate, lotNo) {
+  return [String(client || "").trim(), String(deliveryDate || "").trim(), String(lotNo || "").trim()].join("\t");
+}
+
+function fingerprintLotItems(items) {
+  return (items || [])
+    .map(it => `${it.code || ""}:${it.name || ""}:${Number(it.qty) || 0}`)
+    .sort()
+    .join("|");
+}
+
+function collectSendableItemsFromState() {
+  return (state.items || [])
+    .filter(it => Number(it.outQty) > 0 && !it.sendHold && String(it.code || "").trim())
+    .map(it => ({ code: it.code, name: it.name, qty: Number(it.outQty) }));
+}
+
+function mergeLotBasketItems(list) {
+  const map = new Map();
+  (list || []).forEach(it => {
+    if (!it) return;
+    const code = String(it.code || "").trim();
+    const name = String(it.name || "").trim();
+    const key = code || name;
+    if (!key) return;
+    const qty = Number(it.qty) || 0;
+    if (qty <= 0) return;
+    const prev = map.get(key);
+    if (prev) prev.qty += qty;
+    else map.set(key, { code: code || "---", name: name || code, qty });
+  });
+  return [...map.values()];
+}
+
+function summarizeLotBasket(lotNo) {
+  const entries = getLotBasketEntries(lotNo);
+  const confirmed = entries.filter(e => e.status === "confirmed" || e.status === "failed");
+  const waiting = entries.filter(e => e.status === "uncertain" || e.status === "sending");
+  const sent = entries.filter(e => e.status === "sent");
+  const pts = (rows) => rows.reduce((s, e) => s + (e.items || []).reduce((t, it) => t + (Number(it.qty) || 0), 0), 0);
+  return {
+    lotNo: String(lotNo || ""),
+    total: entries.length,
+    confirmedCount: confirmed.length,
+    waitingCount: waiting.length,
+    sentCount: sent.length,
+    failedCount: entries.filter(e => e.status === "failed").length,
+    uncertainCount: entries.filter(e => e.status === "uncertain").length,
+    confirmedPts: pts(confirmed),
+    sentPts: pts(sent),
+    entries
+  };
+}
+
+function appendDemoIssueQueue(payload) {
+  if (!IS_DEMO || !payload) return;
+  try {
+    const raw = localStorage.getItem(DEMO_ISSUE_QUEUE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const arr = Array.isArray(list) ? list : [];
+    arr.push({ ...payload, queuedAt: new Date().toISOString() });
+    localStorage.setItem(DEMO_ISSUE_QUEUE_KEY, JSON.stringify(arr));
+  } catch (e) { console.warn(e); }
+}
+
+function readDemoIssueQueue() {
+  try {
+    const raw = localStorage.getItem(DEMO_ISSUE_QUEUE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+function clearDemoIssueQueue() {
+  try { localStorage.removeItem(DEMO_ISSUE_QUEUE_KEY); } catch {}
+}
+
+async function defaultIssueTransport(payload) {
+  const ref = await addDoc(collection(db, ISSUE_PENDING_COL), payload);
+  return { ok: true, id: ref && ref.id ? String(ref.id) : ("ok-" + Date.now()) };
+}
+
+async function runIssueTransport(payload) {
+  const fn = typeof _issueTransport === "function" ? _issueTransport : defaultIssueTransport;
+  return fn(payload);
+}
+
+function buildLotQueuePayloadFromGroup(lotNo, client, deliveryDate, itemRows, idempotencyKey) {
+  return {
+    client,
+    deliveryDate,
+    lotNo: String(lotNo),
+    items: itemRows,
+    at: new Date().toISOString(),
+    status: "pending",
+    source: "ledger",
+    demo: !!IS_DEMO,
+    ledgerBatch: true,
+    idempotencyKey: idempotencyKey || newLotId()
+  };
+}
+
+/**
+ * 現在の入力をロットへ蓄積。同一キーがある場合は自動上書きせず選択させる。
+ * @returns {{ ok: boolean, reason?: string }}
+ */
+function accumulateCurrentToLotBasket(opts) {
+  applyBuffer();
+  const o = opts || {};
+  if (!state.lotNo) return { ok: false, reason: "ロット番号を先に選んでください" };
+  if (!state.customer) return { ok: false, reason: "客先を選択してください" };
+  const customerKnown = (state.customers || []).some(c => c.name === state.customer);
+  if (!customerKnown) return { ok: false, reason: "客先がマスタ未登録のため蓄積できません" };
+  const held = (state.items || []).filter(it => Number(it.outQty) > 0 && (it.sendHold || !String(it.code || "").trim()));
+  const items = collectSendableItemsFromState();
+  if (!items.length) {
+    return {
+      ok: false,
+      reason: held.length
+        ? "確定品目がありません（未確定行は蓄積しません）"
+        : "数量を入力してください"
+    };
+  }
+  const deliveryDate = state.deliveryDate || todayInput();
+  const lotNo = state.lotNo;
+  const baseKey = lotBasketBaseKey(state.customer, deliveryDate, lotNo);
+  const fp = fingerprintLotItems(items);
+  const entries = getLotBasketEntries(lotNo);
+  const sameKey = entries.filter(e =>
+    lotBasketBaseKey(e.client, e.deliveryDate, e.lotNo) === baseKey
+      && e.status !== "sent"
+  );
+  const mode = o.mode || null; // replace | extra | null→ask
+
+  if (sameKey.length && !mode) {
+    return {
+      ok: false,
+      needChoice: true,
+      reason: "同じ客先・納品日・ロットの蓄積が既にあります",
+      existingCount: sameKey.length
+    };
+  }
+
+  if (mode === "replace") {
+    // 訂正読み直し: 未送信の同一キーを1件に置き換え（複数ある場合は未送信をまとめて削除して1件に）
+    const next = entries.filter(e =>
+      !(lotBasketBaseKey(e.client, e.deliveryDate, e.lotNo) === baseKey && e.status !== "sent")
+    );
+    next.push({
+      entryId: newLotId(),
+      client: state.customer,
+      deliveryDate,
+      lotNo,
+      items,
+      status: "confirmed",
+      fingerprint: fp,
+      sheetSeq: 1,
+      templateId: o.templateId || (state.tplLab && state.tplLab.selectedTemplateId) || "",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      idempotencyKey: newLotId(),
+      note: "訂正置換"
+    });
+    setLotBasketEntries(lotNo, next);
+    return { ok: true, mode: "replace", count: summarizeLotBasket(lotNo).confirmedCount };
+  }
+
+  const maxSeq = sameKey.reduce((m, e) => Math.max(m, Number(e.sheetSeq) || 1), 0);
+  const sheetSeq = mode === "extra" ? maxSeq + 1 : 1;
+  entries.push({
+    entryId: newLotId(),
+    client: state.customer,
+    deliveryDate,
+    lotNo,
+    items,
+    status: "confirmed",
+    fingerprint: fp,
+    sheetSeq,
+    templateId: o.templateId || (state.tplLab && state.tplLab.selectedTemplateId) || "",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    idempotencyKey: newLotId(),
+    note: mode === "extra" ? "別紙" : ""
+  });
+  setLotBasketEntries(lotNo, entries);
+  return { ok: true, mode: mode || "add", sheetSeq, count: summarizeLotBasket(lotNo).confirmedCount };
+}
+
+function removeLotBasketEntry(lotNo, entryId) {
+  const entries = getLotBasketEntries(lotNo).filter(e => e.entryId !== entryId);
+  setLotBasketEntries(lotNo, entries);
+}
+
+function markLotBasketEntryStatus(lotNo, entryId, status, extra) {
+  const entries = getLotBasketEntries(lotNo).map(e => {
+    if (e.entryId !== entryId) return e;
+    return {
+      ...e,
+      ...(extra || {}),
+      status,
+      updatedAt: new Date().toISOString()
+    };
+  });
+  setLotBasketEntries(lotNo, entries);
+}
+
+/**
+ * 一括送信: 同一客先+納品日+ロットはマージして1キュー文書にする（PC一括との互換）。
+ * confirmed / failed のみ。uncertain は明示オプション時のみ。
+ */
+async function batchSendLotBasket(lotNo, opts) {
+  const o = opts || {};
+  if (_lotBasketSendBusy) return { ok: false, reason: "送信処理中です" };
+  const lot = String(lotNo || state.lotNo || "").trim();
+  if (!lot) return { ok: false, reason: "ロット番号を選んでください" };
+  if (IS_PAPER_WARP_DEV_HOST && !IS_DEMO) {
+    return { ok: false, reason: "開発ホストからは本番キューへ送れません。?demo=1 で隔離してください" };
+  }
+
+  let entries = getLotBasketEntries(lot);
+  const includeUncertain = !!o.includeUncertain;
+  const candidates = entries.filter(e =>
+    e.status === "confirmed" || e.status === "failed" || (includeUncertain && e.status === "uncertain")
+  );
+  if (!candidates.length) {
+    const waiting = entries.filter(e => e.status === "uncertain" || e.status === "sending").length;
+    return {
+      ok: false,
+      reason: waiting
+        ? "送信できる確認済がありません（結果不明の行があります。一覧から対応してください）"
+        : "このロットに未送信の確認済データがありません"
+    };
+  }
+
+  // グループ化してマージ
+  const groups = new Map();
+  candidates.forEach(e => {
+    const k = lotBasketBaseKey(e.client, e.deliveryDate, e.lotNo);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(e);
+  });
+
+  _lotBasketSendBusy = true;
+  state.lotBasketBusy = true;
+  try {
+    if (IS_DEMO) pushMastersToSlipBridge();
+    let okN = 0;
+    let failN = 0;
+    const errors = [];
+
+    for (const [, group] of groups) {
+      const head = group[0];
+      const mergedItems = mergeLotBasketItems(group.flatMap(e => e.items || []));
+      if (!mergedItems.length) continue;
+      const idem = group.map(e => e.idempotencyKey).filter(Boolean).join("+") || newLotId();
+      // 先に sending を永続化（途中終了対策）
+      group.forEach(e => {
+        markLotBasketEntryStatus(lot, e.entryId, "sending", { lastError: "" });
+      });
+      const payload = buildLotQueuePayloadFromGroup(lot, head.client, head.deliveryDate, mergedItems, idem);
+      try {
+        localStorage.setItem(BRIDGE_ISSUE_KEY, JSON.stringify(payload));
+      } catch {}
+      try {
+        const res = await runIssueTransport(payload);
+        if (!res || !res.ok || !res.id) {
+          throw new Error((res && res.reason) || "送信結果を確認できませんでした");
+        }
+        group.forEach(e => {
+          markLotBasketEntryStatus(lot, e.entryId, "sent", {
+            sentAt: new Date().toISOString(),
+            queueDocId: String(res.id),
+            lastError: ""
+          });
+        });
+        appendDemoIssueQueue({ ...payload, queueDocId: String(res.id) });
+        okN += 1;
+      } catch (err) {
+        const msg = String(err && err.message || err || "送信失敗");
+        // 結果不明（タイムアウト等）と明確な失敗を分ける余裕は少ないので、例外は failed。
+        // ただし「結果不明」メッセージのときは uncertain。
+        const uncertain = /結果不明|timeout|network error|Failed to fetch/i.test(msg);
+        group.forEach(e => {
+          markLotBasketEntryStatus(lot, e.entryId, uncertain ? "uncertain" : "failed", {
+            lastError: msg
+          });
+        });
+        failN += 1;
+        errors.push(`${head.client}: ${msg}`);
+      }
+    }
+    return { ok: failN === 0, okN, failN, errors, lot };
+  } finally {
+    _lotBasketSendBusy = false;
+    state.lotBasketBusy = false;
+  }
+}
+
+function renderLotBasketPanel() {
+  const lot = state.lotNo || "";
+  if (!lot) {
+    return `<div class="lot-basket-panel"><strong>ロット蓄積</strong><p class="lot-basket-hint">先にロット番号を選ぶと、確認済みをここに溜めて一括送信できます。</p></div>`;
+  }
+  const sum = summarizeLotBasket(lot);
+  const busy = !!state.lotBasketBusy;
+  const rows = sum.entries.slice().reverse().map(e => {
+    const pts = (e.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0);
+    const stLabel = ({
+      confirmed: "確認済",
+      failed: "失敗",
+      sending: "送信中",
+      sent: "送信済",
+      uncertain: "要確認"
+    })[e.status] || e.status;
+    const stColor = e.status === "sent" ? "#1b7a3d"
+      : e.status === "failed" || e.status === "uncertain" ? "#a33"
+      : e.status === "sending" ? "#0b5cab" : "#1a4a62";
+    const sheet = (Number(e.sheetSeq) || 1) > 1 ? ` · 別紙${e.sheetSeq}` : (e.note === "訂正置換" ? " · 訂正" : "");
+    return `<div class="lot-basket-row" data-basket-id="${esc(e.entryId)}">
+      <div class="meta">
+        <div><strong>${esc(e.client)}</strong> <span class="st" style="color:${stColor}">${stLabel}</span></div>
+        <div>${esc(e.deliveryDate || "")}${sheet} · ${pts}点</div>
+        ${e.lastError ? `<div style="color:#a33">${esc(e.lastError)}</div>` : ""}
+      </div>
+      <div class="acts">
+        ${e.status !== "sent" && e.status !== "sending" ? `<button type="button" class="danger" data-basket-del="${esc(e.entryId)}">取消</button>` : ""}
+        ${e.status === "uncertain" ? `<button type="button" data-basket-force="${esc(e.entryId)}">再送可にする</button><button type="button" data-basket-ack="${esc(e.entryId)}">送信済にする</button>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+  return `<div class="lot-basket-panel">
+    <strong>ロット ${esc(lot)} の蓄積</strong>
+    <div class="lot-basket-stats">
+      <span>確認済 ${sum.confirmedCount}</span>
+      <span>要確認 ${sum.waitingCount}</span>
+      <span>送信済 ${sum.sentCount}</span>
+      <span>合計 ${sum.confirmedPts}点（未送信）</span>
+    </div>
+    <div class="lot-basket-list">${rows || `<div style="color:#888;padding:4px 0">まだありません</div>`}</div>
+    <button type="button" class="btn btn-lot-batch" id="btn-lot-batch" ${busy || !sum.confirmedCount ? "disabled" : ""}>${busy ? "送信中…" : "このロットを一括送信"}</button>
+    <p class="lot-basket-hint">${IS_DEMO
+      ? `デモは ${esc(ISSUE_PENDING_COL)} へ複数件送信（端末の1件ブリッジ以外に demo キュー配列も保持）。伝票も ?demo=1 でロット一括。`
+      : "未確認は送りません。成功が分かった行だけ送信済にします。同じ客先の複数紙は送信時に1枚の伝票へまとめます。"}</p>
+  </div>`;
+}
+
+async function handleAccumulateToLotClick() {
+  const first = accumulateCurrentToLotBasket();
+  if (first.ok) {
+    toast(`ロット ${state.lotNo} に蓄積しました（確認済 ${first.count} 件）`);
+    render();
+    return;
+  }
+  if (first.needChoice) {
+    const msg = `${first.reason}（${first.existingCount}件）。\n\nOK = 訂正として置き換え\nキャンセル後にもう一度押し、別紙追加が必要な場合は次の確認で別紙を選んでください。\n\n訂正として置き換えますか？`;
+    if (confirm(msg)) {
+      const r = accumulateCurrentToLotBasket({ mode: "replace" });
+      if (r.ok) toast(`訂正として置き換えました（確認済 ${r.count} 件）`);
+      else toast(r.reason || "蓄積に失敗", "error");
+      render();
+      return;
+    }
+    if (confirm("別紙として追加しますか？（送信時は同じ客先なら点数をマージします。業務ルール確定までの仮）")) {
+      const r = accumulateCurrentToLotBasket({ mode: "extra" });
+      if (r.ok) toast(`別紙として追加しました（確認済 ${r.count} 件）`);
+      else toast(r.reason || "蓄積に失敗", "error");
+      render();
+      return;
+    }
+    toast("蓄積をキャンセルしました");
+    return;
+  }
+  toast(first.reason || "蓄積できません", "error");
+}
+
+async function handleLotBatchSendClick() {
+  if (_lotBasketSendBusy) return;
+  const lot = state.lotNo;
+  const sum = summarizeLotBasket(lot);
+  if (!sum.confirmedCount) {
+    toast(sum.waitingCount
+      ? "要確認の行があります。一覧で「再送可」か「送信済」を選んでから送ってください"
+      : "未送信の確認済がありません", "error");
+    return;
+  }
+  if (!confirm(`ロット ${lot} の確認済 ${sum.confirmedCount} 件（${sum.confirmedPts}点）を一括送信しますか？\n（個別の「伝票を発行」とは別動作です）`)) return;
+  render();
+  const res = await batchSendLotBasket(lot);
+  render();
+  if (res.ok) toast(`ロット ${lot}：${res.okN} 件をキューへ送りました`);
+  else if (res.okN) toast(`一部成功 ${res.okN}／失敗 ${res.failN}。失敗分は残っているので再送できます`, "error");
+  else toast(res.reason || (res.errors && res.errors[0]) || "一括送信に失敗", "error");
+}
+
+function bindLotBasketPanelHandlers() {
+  const accum = document.getElementById("btn-lot-accum");
+  if (accum) accum.onclick = () => { handleAccumulateToLotClick(); };
+  const batch = document.getElementById("btn-lot-batch");
+  if (batch) batch.onclick = () => { handleLotBatchSendClick(); };
+  document.querySelectorAll("[data-basket-del]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-basket-del");
+      if (!id || !state.lotNo) return;
+      if (!confirm("この蓄積を取消しますか？")) return;
+      removeLotBasketEntry(state.lotNo, id);
+      render();
+      toast("蓄積を取消しました");
+    };
+  });
+  document.querySelectorAll("[data-basket-force]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-basket-force");
+      if (!id || !state.lotNo) return;
+      if (!confirm("結果不明の行を「失敗（再送可）」に戻します。既にPCへ届いていると二重になる可能性があります。続行しますか？")) return;
+      markLotBasketEntryStatus(state.lotNo, id, "failed", { lastError: "手動で再送可に変更", idempotencyKey: newLotId() });
+      render();
+    };
+  });
+  document.querySelectorAll("[data-basket-ack]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-basket-ack");
+      if (!id || !state.lotNo) return;
+      if (!confirm("PC側で受け取済みとみなして送信済にしますか？（再送しません）")) return;
+      markLotBasketEntryStatus(state.lotNo, id, "sent", { sentAt: new Date().toISOString(), lastError: "", queueDocId: "manual-ack" });
+      render();
+    };
+  });
+}
+
 function pcLinkBadgeHtml() {
   if (state.demoMode || IS_DEMO) {
     return `<div class="pc-link-badge demo" title="デモは同じ端末内の伝票デモとだけつながります">デモ連動（この端末のみ）</div>`;
@@ -1962,6 +2487,7 @@ state = {
   deliveryDate: "",
   deliveryDateFromCycle: false,
   lotNo: loadLotNo(),
+  lotBasketBusy: false,
   items: [],
   focus: null,
   buffer: "",
@@ -7380,9 +7906,19 @@ window.LedgerE2E = {
   buildLedgerMigrationPack,
   restoreLedgerMigrationPack,
   issueToSlip,
+  accumulateCurrentToLotBasket,
+  batchSendLotBasket,
+  summarizeLotBasket,
+  getLotBasketEntries,
+  recoverLotBasketUncertainStates,
+  readDemoIssueQueue,
+  clearDemoIssueQueue,
+  setLotNo: (n) => { saveLotNo(String(n || "").trim()); return state.lotNo; },
+  setIssueTransport: (fn) => { _issueTransport = typeof fn === "function" ? fn : null; },
   getInputSnapshot: () => ({
     customer: state.customer,
     lotNo: state.lotNo,
+    deliveryDate: state.deliveryDate,
     tab: state.tab,
     customers: (state.customers || []).map(c => c.name),
     groups: [...(state.groupOrder || [])],
@@ -7391,12 +7927,15 @@ window.LedgerE2E = {
       name: it.name,
       outQty: it.outQty,
       sendHold: !!it.sendHold
-    }))
+    })),
+    basket: summarizeLotBasket(state.lotNo)
   }),
   flags: () => ({
     IS_DEMO,
     ISSUE_PENDING_COL,
     BRIDGE_ISSUE_KEY,
+    DEMO_ISSUE_QUEUE_KEY,
+    LOT_BASKET_KEY,
     APP_BUILD,
     SHARED_MASTER_DOC
   })
@@ -9081,7 +9620,7 @@ async function bindTplLabEvents() {
     }
     const { filled, held } = applyTplLabResultsToLedgerInput(tpl, state.tplLab.testResults);
     render();
-    toast(`数量を反映しました（確定 ${filled}／未確定保留 ${held}）。確認後「伝票へ」で送信（隔離は ?demo=1）`);
+    toast(`数量を反映しました（確定 ${filled}／未確定保留 ${held}）。右の「ロットに蓄積」または個別「伝票を発行」へ`);
   };
   const testMark = document.getElementById("tpl-test-mark-verified");
   if (testMark) testMark.onclick = async () => {
@@ -9437,6 +9976,8 @@ function render() {
           </div>` : ""}
           <div class="sidebar-actions">
             <button type="button" class="btn btn-issue" id="btn-issue">伝票を発行</button>
+            <button type="button" class="btn btn-lot-accum" id="btn-lot-accum" ${state.lotNo && state.customer ? "" : "disabled"}>ロットに蓄積</button>
+            ${state.tab === 0 ? renderLotBasketPanel() : ""}
           </div>
           <div class="right-pane-body">
             ${state.tab === 0 && state.rightPaneMode === "scan" ? `
@@ -9651,6 +10192,7 @@ function render() {
   if (issueBtn) {
     issueBtn.onclick = () => { issueToSlip(); };
   }
+  bindLotBasketPanelHandlers();
 
   const modeScanBtn = document.getElementById("btn-right-mode-scan");
   const modeManualBtn = document.getElementById("btn-right-mode-manual");
@@ -10153,6 +10695,7 @@ function clearLocalLedgerHistoryIfRequested() {
 window.bootApp = async function() {
   const cleared = clearLocalLedgerHistoryIfRequested();
   if (!state.deliveryDate) state.deliveryDate = todayInput();
+  recoverLotBasketUncertainStates();
   await loadMasters();
   try { await mergeSharedPhotosToLedgers(); } catch {}
   if (cleared) toast("この端末の台帳履歴を消しました");
