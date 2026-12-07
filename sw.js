@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v131-numpad-collapse";
+const CACHE_NAME = "nexus-ledger-v132-rail-layout";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -15,7 +15,7 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261207-v131-numpad-collapse";
+const SW_BUILD = "20261207-v132-rail-layout";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;

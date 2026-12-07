@@ -34,7 +34,7 @@ html.tablet-preview-mode #te10-chrome{display:block}
 .te10-chrome-profiles button.active{background:#fff;color:#0b5cab}
 .te10-chrome-exit{background:#e8d5b7;color:#1a1a2e;margin-left:auto}
 .te10-chrome-metrics{font-size:11px;font-weight:600;opacity:.95;line-height:1.35;flex:1 1 220px;min-width:0}
-.demo-banner{background:#b45309;color:#fff;text-align:center;padding:8px 12px;font-size:13px;font-weight:700;letter-spacing:.02em;flex-shrink:0}
+.demo-banner{background:#b45309;color:#fff;text-align:center;padding:5px 10px;font-size:12px;font-weight:700;letter-spacing:.02em;flex-shrink:0;line-height:1.3}
 .header{background:#0288D1;color:#fff;padding:calc(8px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;z-index:30}
 .header-brand{flex-shrink:0;min-width:0}
 .header h1{font-size:calc(16px * var(--ui-scale, 1));font-weight:700}
@@ -117,52 +117,74 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .list-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1fr);align-items:center;gap:calc(10px * var(--iz));width:100%;box-sizing:border-box;padding:0 calc(5px * var(--iz)) calc(3px * var(--iz));font-size:calc(13px * var(--iz));font-weight:700;color:#888;text-align:center;line-height:1.2}
 .list-head span:first-child{text-align:left;padding-left:0;min-width:0}
 .list-head span:not(:first-child){width:calc(72px * var(--iz))}
-.numpad-wrap{width:var(--rail-w, var(--numpad-w, 280px));flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden;min-height:0;transition:width .18s ease}
+.numpad-wrap{width:var(--rail-w, var(--numpad-w, 280px));flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:8px 10px;display:flex;flex-direction:column;gap:6px;align-self:stretch;overflow:hidden;min-height:0;height:100%;box-sizing:border-box;transition:width .18s ease}
 .numpad-wrap.numpad-collapsed{--rail-w:min(220px, var(--numpad-w, 280px))}
 .numpad-wrap.numpad-open{--rail-w:var(--numpad-w, 280px)}
-.right-pane-persistent{display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale, 1));flex-shrink:0}
-.numpad-zone{display:flex;flex-direction:column;gap:8px;flex:1 1 auto;min-height:0;border-top:1px solid #e3edf5;padding-top:8px}
-.btn-numpad-toggle{width:100%;min-height:44px;border:1px solid #9fc4de;border-radius:8px;background:#e8f3fa;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 10px}
+/* 上:常駐（要約のみ） / 中:テンキー優先確保 / 下:フッター固定 → 重なり防止 */
+.right-pane-persistent{display:flex;flex-direction:column;gap:6px;flex:0 1 auto;min-height:0;max-height:36%;overflow:auto}
+.numpad-zone{display:flex;flex-direction:column;gap:5px;flex:1 1 auto;min-height:0;overflow:hidden;border-top:1px solid #e3edf5;padding-top:6px}
+.right-pane-footer{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;border-top:1px solid #e3edf5;padding-top:6px;background:#fff;z-index:2}
+.right-pane-footer-row{display:flex;align-items:center;gap:6px}
+.right-pane-footer-row .item-add-btn{flex:1;min-width:0;margin:0}
+.right-pane-footer-row .btn-photo-memo-compact{flex:0 0 auto;padding:6px 10px;font-size:16px;min-width:44px;min-height:44px;opacity:.85;color:#1a4a62;background:#eef3f8;border:none;border-radius:8px;cursor:pointer;font-family:inherit}
+.numpad-head{display:flex;align-items:center;gap:6px;flex:0 0 auto;min-height:0}
+.numpad-head .numpad-target-inline{flex:1;min-width:0;background:#f7fbfe;border:1px solid #d5e3ef;border-radius:8px;padding:4px 8px;line-height:1.2}
+.numpad-head .numpad-target-inline .name{font-size:calc(11px * var(--ui-scale, 1));font-weight:800;color:#1a1a2e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.numpad-head .numpad-target-inline .qty-now{font-size:calc(16px * var(--ui-scale, 1));font-weight:800;color:#0b5cab;font-variant-numeric:tabular-nums}
+.btn-numpad-toggle{flex:0 0 auto;min-width:68px;min-height:44px;border:1px solid #9fc4de;border-radius:8px;background:#e8f3fa;color:#1a4a62;font-size:calc(12px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:6px 8px}
 .btn-numpad-toggle[aria-expanded="true"]{background:#0288D1;color:#fff;border-color:#0288D1}
-.numpad-target-card{background:#f7fbfe;border:1px solid #d5e3ef;border-radius:10px;padding:8px 10px;text-align:center;line-height:1.35}
-.numpad-target-card .lbl-mini{font-size:calc(11px * var(--ui-scale, 1));color:#5a7a90;font-weight:700}
-.numpad-target-card .name{font-size:calc(14px * var(--ui-scale, 1));font-weight:800;color:#1a1a2e;margin-top:2px;word-break:break-word}
-.numpad-target-card .qty-now{font-size:calc(22px * var(--ui-scale, 1));font-weight:800;color:#0b5cab;margin-top:4px;font-variant-numeric:tabular-nums}
-.right-pane-mode-toggle{display:flex;flex-shrink:0;gap:4px;padding:3px;border-radius:10px;background:#e8eef3;border:1px solid #c5d6e4}
-.right-pane-mode-btn{flex:1;min-height:48px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 6px}
+.right-pane-manual{display:flex;flex-direction:column;gap:4px;flex:0 0 auto;min-height:0;overflow:visible}
+/* テンキー展開時: 常駐帯を圧縮しキー領域を優先（タッチ面は 40px 以上維持） */
+.numpad-wrap.numpad-open .right-pane-persistent{max-height:32%;gap:4px}
+.numpad-wrap.numpad-open .right-pane-mode-btn{min-height:36px;padding:4px}
+.numpad-wrap.numpad-open .sidebar-actions{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.numpad-wrap.numpad-open .sidebar-actions .lot-basket-panel{grid-column:1 / -1}
+.numpad-wrap.numpad-open .sidebar-actions .btn{min-height:40px;padding:6px 8px;font-size:12px}
+.numpad-wrap.numpad-open .lot-basket-panel{padding:5px 7px;gap:4px}
+.numpad-wrap.numpad-open .lot-basket-actions .btn{min-height:36px}
+.right-pane-mode-toggle{display:flex;flex-shrink:0;gap:4px;padding:2px;border-radius:10px;background:#e8eef3;border:1px solid #c5d6e4}
+.right-pane-mode-btn{flex:1;min-height:40px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(12px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:6px}
 .right-pane-mode-btn.active{background:#0288D1;color:#fff;box-shadow:0 1px 4px rgba(2,136,209,.35)}
 .right-pane-body{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale, 1))}
-.right-pane-footer{flex-shrink:0;display:flex;flex-direction:column;gap:8px}
-.sidebar-actions{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
-.sidebar-actions .btn{width:100%;padding:calc(11px * var(--ui-scale, 1));font-size:calc(13px * var(--ui-scale, 1));min-height:48px}
+.sidebar-actions{display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+.sidebar-actions .btn{width:100%;padding:8px 10px;font-size:calc(13px * var(--ui-scale, 1));min-height:44px}
 .btn-memo{background:#f0ebff;color:#5b4b8a;border:none}
-.btn-issue{background:#1a4a62;color:#fff;border:none;position:relative;min-height:48px}
+.btn-issue{background:#1a4a62;color:#fff;border:none;position:relative;min-height:44px}
 .btn-issue .soon{display:block;font-size:calc(10px * var(--ui-scale, 1));font-weight:600;opacity:.85;margin-top:2px;letter-spacing:.02em}
 .btn-issue:disabled{opacity:.72;cursor:not-allowed}
-.btn-lot-accum{background:#0f6e56;color:#fff;border:none;min-height:48px}
-.btn-lot-batch{background:#0b5cab;color:#fff;border:none;min-height:48px}
+.btn-lot-accum{background:#0f6e56;color:#fff;border:none;min-height:44px}
+.btn-lot-batch{background:#0b5cab;color:#fff;border:none;min-height:44px}
 .btn-lot-accum:disabled,.btn-lot-batch:disabled{opacity:.72;cursor:not-allowed}
-.lot-basket-panel{border:1px solid #d5e3ef;border-radius:10px;background:#f7fbfe;padding:8px 9px;display:flex;flex-direction:column;gap:6px;font-size:calc(11px * var(--ui-scale, 1));color:#1a4a62}
+.lot-basket-panel{border:1px solid #d5e3ef;border-radius:10px;background:#f7fbfe;padding:6px 8px;display:flex;flex-direction:column;gap:5px;font-size:calc(11px * var(--ui-scale, 1));color:#1a4a62;flex:0 0 auto}
+.lot-basket-panel .lot-basket-title{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .lot-basket-panel strong{font-size:calc(12px * var(--ui-scale, 1))}
-.lot-basket-stats{display:flex;flex-wrap:wrap;gap:4px 8px;line-height:1.35}
+.lot-basket-stats{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;line-height:1.3}
 .lot-basket-stats span{white-space:nowrap}
-.lot-basket-list{max-height:120px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.lot-basket-actions{display:flex;gap:6px}
+.lot-basket-actions .btn{flex:1;min-height:40px;padding:6px 8px;font-size:12px}
+.btn-lot-detail{border:1px solid #9fc4de;border-radius:8px;background:#fff;color:#1a4a62;font-weight:800;cursor:pointer;font-family:inherit}
+.lot-basket-list{max-height:min(50vh, 360px);overflow:auto;display:flex;flex-direction:column;gap:4px}
 .lot-basket-row{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#fff;border:1px solid #e3edf5}
 .lot-basket-row .meta{flex:1;min-width:0;line-height:1.35}
 .lot-basket-row .st{font-weight:800;font-size:10px}
 .lot-basket-row .acts{display:flex;flex-direction:column;gap:3px}
 .lot-basket-row button{font-size:10px;padding:3px 6px;min-height:28px;border-radius:6px;border:1px solid #c5d6e4;background:#eef5fa;color:#1a4a62;cursor:pointer;font-family:inherit;font-weight:700}
 .lot-basket-row button.danger{border-color:#e0b4b4;background:#fff5f5;color:#a33}
-.lot-basket-hint{font-size:10px;color:#5a7a90;line-height:1.4;margin:0}
+.lot-basket-hint{font-size:10px;color:#5a7a90;line-height:1.35;margin:0}
+.lot-basket-detail-panel{background:#fff;border-radius:16px;width:min(520px,94vw);max-height:80vh;overflow:auto;padding:16px 18px}
 .numpad-target{font-size:calc(12px * var(--ui-scale, 1));color:#666;text-align:center;line-height:1.5;min-height:calc(32px * var(--ui-scale, 1));display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numpad-target strong{color:#1a1a2e}
-.numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(7px * var(--ui-scale, 1));flex-shrink:0}
+/* テンキーは縮めず優先（はみ出し・ENTER欠落を防ぐ）。窮屈時のみ少し詰める */
+.numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;flex:0 0 auto}
 .numpad-wrap.disabled .nk{opacity:.45}
 .numpad-wrap.disabled .nk:active{background:#f4f3ef}
-.nk{border:none;border-radius:10px;padding:calc(14px * var(--ui-scale, 1)) 0;min-height:48px;font-size:calc(22px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;background:#f4f3ef;color:#1a1a2e}
+.nk{border:none;border-radius:10px;padding:8px 0;min-height:42px;font-size:calc(18px * var(--ui-scale, 1));font-weight:700;cursor:pointer;font-family:inherit;background:#f4f3ef;color:#1a1a2e}
 .nk:active{background:#e0ddd5}
 .nk.del{background:#fff3e0;color:#c62828}
 .nk.enter{background:#1a1a2e;color:#e8d5b7;grid-column:span 2}
+.numpad-wrap.numpad-open .photo-memo-thumbs{display:none}
+.numpad-wrap.numpad-open .right-pane-footer{gap:4px;padding-top:4px}
+.right-pane-scan{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:0}
 /* 設計基準は横向き左右分割。狭い縦向きだけ下配置（確認モード中は強制左右） */
 @media (max-width:900px) and (orientation: portrait){
   html:not(.tablet-preview-mode) .workspace{flex-direction:column}
@@ -243,7 +265,6 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .paper-scan-video{width:100%;max-height:52vh;display:block;background:#000;object-fit:contain}
 .paper-scan-cam-hint{position:absolute;left:0;right:0;bottom:0;padding:8px 10px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;line-height:1.4}
 /* スキャンモード: ScanSnapを主役、カメラ／ファイルは補助 */
-.right-pane-scan{display:flex;flex-direction:column;gap:10px}
 .btn-scan-main{width:100%;min-height:56px;padding:16px 14px;border:none;border-radius:12px;background:#00897B;color:#fff;font-size:17px;font-weight:900;line-height:1.3;cursor:pointer;font-family:inherit;box-shadow:0 3px 12px rgba(0,137,123,.38);text-align:center}
 .btn-scan-main:active{transform:scale(.98)}
 .btn-scan-main small{display:block;font-size:12px;font-weight:600;opacity:.92;margin-top:4px}
@@ -573,7 +594,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v131-numpad-collapse";
+const APP_BUILD = "20261207-v132-rail-layout";
 /** 正常動作確認済みの復旧基準（ロット蓄積段階A） */
 const RECOVERY_BASELINE = { build: "20261207-v130-lot-basket-a", commit: "fdedce8" };
 /**
@@ -2021,14 +2042,8 @@ async function batchSendLotBasket(lotNo, opts) {
   }
 }
 
-function renderLotBasketPanel() {
-  const lot = state.lotNo || "";
-  if (!lot) {
-    return `<div class="lot-basket-panel"><strong>ロット蓄積</strong><p class="lot-basket-hint">先にロット番号を選ぶと、確認済みをここに溜めて一括送信できます。</p></div>`;
-  }
-  const sum = summarizeLotBasket(lot);
-  const busy = !!state.lotBasketBusy;
-  const rows = sum.entries.slice().reverse().map(e => {
+function renderLotBasketDetailRows(entries) {
+  return (entries || []).slice().reverse().map(e => {
     const pts = (e.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0);
     const stLabel = ({
       confirmed: "確認済",
@@ -2053,20 +2068,49 @@ function renderLotBasketPanel() {
       </div>
     </div>`;
   }).join("");
+}
+
+/** 右ペイン用コンパクト要約（件数のみ。詳細は別パネル） */
+function renderLotBasketPanel() {
+  const lot = state.lotNo || "";
+  if (!lot) {
+    return `<div class="lot-basket-panel"><strong>ロット蓄積</strong><p class="lot-basket-hint">ロット番号を選ぶとここに件数が出ます。</p></div>`;
+  }
+  const sum = summarizeLotBasket(lot);
+  const busy = !!state.lotBasketBusy;
   return `<div class="lot-basket-panel">
-    <strong>ロット ${esc(lot)} の蓄積</strong>
+    <div class="lot-basket-title">
+      <strong>ロット ${esc(lot)}</strong>
+      <button type="button" class="btn-lot-detail" id="btn-lot-detail" ${sum.total ? "" : "disabled"}>一覧</button>
+    </div>
     <div class="lot-basket-stats">
       <span>確認済 ${sum.confirmedCount}</span>
       <span>要確認 ${sum.waitingCount}</span>
       <span>送信済 ${sum.sentCount}</span>
-      <span>合計 ${sum.confirmedPts}点（未送信）</span>
+      <span>未送信 ${sum.confirmedPts}点</span>
     </div>
-    <div class="lot-basket-list">${rows || `<div style="color:#888;padding:4px 0">まだありません</div>`}</div>
-    <button type="button" class="btn btn-lot-batch" id="btn-lot-batch" ${busy || !sum.confirmedCount ? "disabled" : ""}>${busy ? "送信中…" : "このロットを一括送信"}</button>
-    <p class="lot-basket-hint">${IS_DEMO
-      ? `デモは ${esc(ISSUE_PENDING_COL)} へ複数件送信（端末の1件ブリッジ以外に demo キュー配列も保持）。伝票も ?demo=1 でロット一括。`
-      : "未確認は送りません。成功が分かった行だけ送信済にします。同じ客先の複数紙は送信時に1枚の伝票へまとめます。"}</p>
+    <div class="lot-basket-actions">
+      <button type="button" class="btn btn-lot-batch" id="btn-lot-batch" ${busy || !sum.confirmedCount ? "disabled" : ""}>${busy ? "送信中…" : "一括送信"}</button>
+    </div>
   </div>`;
+}
+
+function renderLotBasketDetailPanel() {
+  if (!state.lotBasketDetailOpen) return "";
+  const lot = state.lotNo || "";
+  const sum = summarizeLotBasket(lot);
+  const rows = renderLotBasketDetailRows(sum.entries);
+  return `
+    <div class="detail-overlay" id="lot-basket-detail-overlay">
+      <div class="lot-basket-detail-panel" role="dialog" aria-label="ロット蓄積一覧">
+        <h3 style="font-size:16px;margin:0 0 8px">ロット ${esc(lot || "—")} の蓄積一覧</h3>
+        <p class="lot-basket-hint" style="margin:0 0 10px">確認済 ${sum.confirmedCount} · 要確認 ${sum.waitingCount} · 送信済 ${sum.sentCount} · 未送信 ${sum.confirmedPts}点</p>
+        <div class="lot-basket-list">${rows || `<div style="color:#888;padding:12px 0">まだありません</div>`}</div>
+        <div class="master-form-actions" style="margin-top:12px">
+          <button type="button" class="btn btn-ghost" id="lot-basket-detail-close" style="background:#f4f3ef;color:#1a1a2e">閉じる</button>
+        </div>
+      </div>
+    </div>`;
 }
 
 async function handleAccumulateToLotClick() {
@@ -2122,6 +2166,29 @@ function bindLotBasketPanelHandlers() {
   if (accum) accum.onclick = () => { handleAccumulateToLotClick(); };
   const batch = document.getElementById("btn-lot-batch");
   if (batch) batch.onclick = () => { handleLotBatchSendClick(); };
+  const detailBtn = document.getElementById("btn-lot-detail");
+  if (detailBtn) {
+    detailBtn.onclick = () => {
+      state.lotBasketDetailOpen = true;
+      render();
+    };
+  }
+  const detailClose = document.getElementById("lot-basket-detail-close");
+  if (detailClose) {
+    detailClose.onclick = () => {
+      state.lotBasketDetailOpen = false;
+      render();
+    };
+  }
+  const detailOv = document.getElementById("lot-basket-detail-overlay");
+  if (detailOv) {
+    detailOv.onclick = e => {
+      if (e.target === detailOv) {
+        state.lotBasketDetailOpen = false;
+        render();
+      }
+    };
+  }
   document.querySelectorAll("[data-basket-del]").forEach(btn => {
     btn.onclick = () => {
       const id = btn.getAttribute("data-basket-del");
@@ -2511,6 +2578,7 @@ state = {
   lotNo: loadLotNo(),
   lotBasketBusy: false,
   numpadOpen: false, // 初期は収納。数量タップで展開（開閉で items/buffer は消さない）
+  lotBasketDetailOpen: false, // 蓄積詳細は別パネル（右ペイン高さを増やさない）
   items: [],
   focus: null,
   buffer: "",
@@ -7942,11 +8010,77 @@ window.LedgerE2E = {
   clearDemoIssueQueue,
   setLotNo: (n) => { saveLotNo(String(n || "").trim()); return state.lotNo; },
   setNumpadOpen: (open) => { setNumpadOpen(open); if (isActiveSession()) render(); },
+  setLotBasketDetailOpen: (open) => { state.lotBasketDetailOpen = !!open; if (isActiveSession()) render(); },
+  seedLotBasketEntries: (lotNo, count) => {
+    const lot = String(lotNo || state.lotNo || "1");
+    const entries = [];
+    for (let i = 0; i < Number(count) || 0; i++) {
+      entries.push({
+        entryId: "seed-" + i,
+        client: i % 2 ? "試験商事（架空）" : "サンプル商店（架空）",
+        deliveryDate: "2026-12-07",
+        lotNo: lot,
+        items: [{ code: "DEMO-001", name: "白衣", qty: 1 + (i % 5) }],
+        status: i % 7 === 0 ? "sent" : (i % 11 === 0 ? "uncertain" : "confirmed"),
+        fingerprint: "seed-" + i,
+        sheetSeq: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        idempotencyKey: "seed-k-" + i
+      });
+    }
+    setLotBasketEntries(lot, entries);
+    if (isActiveSession()) render();
+    return summarizeLotBasket(lot);
+  },
   setFocus,
   selectCustomer,
   applyBuffer,
   numpadPress,
   renderApp: () => { if (isActiveSession()) render(); },
+  measureRailLayout: () => {
+    const rail = document.querySelector(".numpad-wrap");
+    const footer = document.querySelector(".right-pane-footer");
+    const itemAdd = document.getElementById("btn-item-add");
+    const panel = document.getElementById("numpad-panel");
+    const keys = [...document.querySelectorAll(".numpad .nk")];
+    const railR = rail ? rail.getBoundingClientRect() : null;
+    const footR = footer ? footer.getBoundingClientRect() : null;
+    const addR = itemAdd ? itemAdd.getBoundingClientRect() : null;
+    const keyRects = keys.map(k => {
+      const r = k.getBoundingClientRect();
+      const inRail = railR
+        ? r.top >= railR.top - 1 && r.bottom <= railR.bottom + 1
+          && r.left >= railR.left - 1 && r.right <= railR.right + 1
+        : false;
+      const overlapsFooter = footR
+        ? !(r.bottom <= footR.top + 1 || r.top >= footR.bottom - 1 || r.right <= footR.left + 1 || r.left >= footR.right - 1)
+        : false;
+      return {
+        k: k.getAttribute("data-k"),
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        h: Math.round(r.height),
+        inRail,
+        overlapsFooter,
+        visible: r.width > 0 && r.height > 0
+      };
+    });
+    const overlapsAdd = !!(panel && addR && keys.length && (() => {
+      const pr = panel.getBoundingClientRect();
+      return !(pr.bottom <= addR.top + 1 || pr.top >= addR.bottom - 1);
+    })());
+    return {
+      railH: railR ? Math.round(railR.height) : 0,
+      footTop: footR ? Math.round(footR.top) : 0,
+      keyCount: keys.length,
+      allKeysInRail: keyRects.every(x => x.inRail && x.visible),
+      anyKeyOverlapsFooter: keyRects.some(x => x.overlapsFooter),
+      panelOverlapsItemAdd: overlapsAdd,
+      enterVisible: keyRects.some(x => x.k === "enter" && x.inRail && x.visible && !x.overlapsFooter),
+      keyRects
+    };
+  },
   setIssueTransport: (fn) => { _issueTransport = typeof fn === "function" ? fn : null; },
   getInputSnapshot: () => ({
     customer: state.customer,
@@ -10008,7 +10142,7 @@ function render() {
 
   document.getElementById("root").innerHTML = `
     <div class="app">
-      ${IS_DEMO ? `<div class="demo-banner">⚠ お試し（デモ）環境です。伝票デモとマスタ連動中・この端末のみ。</div>` : (IS_PAPER_WARP_DEV_HOST ? `<div class="demo-banner">🧪 紙読み取り・開発ホストです。端末内のみ／クラウドへ書き込みません。</div>` : (isPaperWarpAssistAvailable() ? `<div class="demo-banner" style="background:#0b5cab">📷 カメラ試験中（販売開始前）。従来⇔おまかせを比較できます。試験だけの入力は「保存」しないでください。</div>` : ""))}
+      ${IS_DEMO ? `<div class="demo-banner">デモ環境（この端末のみ）</div>` : (IS_PAPER_WARP_DEV_HOST ? `<div class="demo-banner">開発ホスト（端末内のみ）</div>` : (isPaperWarpAssistAvailable() ? `<div class="demo-banner" style="background:#0b5cab">カメラ試験中 · 試験入力は保存しないでください</div>` : ""))}
       <header class="header">
         <div class="header-brand"><h1>${IS_DEMO ? "【デモ】入出荷台帳" : "入出荷台帳"}</h1><div class="header-sub">${esc(sessionLabel())}${state.lotNo ? ` · ロット ${esc(state.lotNo)}` : " · ロット未選択"} · <span style="opacity:.55">${APP_BUILD}</span></div>${pcLinkBadgeHtml()}</div>
         <nav class="header-tabs" aria-label="画面切替">
@@ -10052,14 +10186,17 @@ function render() {
             </div>
           </div>
           <div class="numpad-zone">
-            <button type="button" class="btn-numpad-toggle" id="btn-numpad-toggle" aria-expanded="${numpadOpen ? "true" : "false"}">${numpadOpen ? "テンキーを収納" : "テンキーを表示"}</button>
+            <div class="numpad-head">
+              <div class="numpad-target-inline" id="numpad-target">
+                <div class="name">${numpadOpen
+                  ? (state.focus ? esc(focusName || "（品名なし）") : "数量をタップ")
+                  : (state.rightPaneMode === "scan" ? "ScanSnap中心" : "テンキー収納中")}</div>
+                <div class="qty-now">${numpadOpen && state.focus ? esc(String(focusQtyDisp)) : (numpadOpen ? "—" : "")}</div>
+              </div>
+              <button type="button" class="btn-numpad-toggle" id="btn-numpad-toggle" aria-expanded="${numpadOpen ? "true" : "false"}">${numpadOpen ? "収納" : "テンキー"}</button>
+            </div>
             ${numpadOpen ? `
             <div class="right-pane-manual" id="numpad-panel">
-              <div class="numpad-target-card" id="numpad-target">
-                <div class="lbl-mini">${state.focus ? "入力中の品目" : "数量欄をタップしてください"}</div>
-                <div class="name">${state.focus ? esc(focusName || "（品名なし）") : "—"}</div>
-                <div class="qty-now">${state.focus ? esc(String(focusQtyDisp)) : ""}</div>
-              </div>
               <div class="numpad" aria-label="テンキー">
                 ${["7","8","9","4","5","6","1","2","3"].map(n => `<button type="button" class="nk" data-k="${n}">${n}</button>`).join("")}
                 <button type="button" class="nk del" data-k="del">DEL</button>
@@ -10068,28 +10205,27 @@ function render() {
               </div>
             </div>` : (state.rightPaneMode === "scan" ? `
             <div class="right-pane-scan">
-              <button type="button" class="btn-scan-main" id="btn-open-scansnap" title="ScanSnap Home を開きます。スキャン後に共有でこのアプリへ送ってください">ScanSnapで読む<small>ScanSnap Home を開く</small></button>
-              <button type="button" class="btn-scan-sub" id="btn-paper-scan" title="カメラで台帳を撮って点数を読み取ります（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>カメラで撮影<small>${state.customer ? "点数が自動で入ります" : "客先未選択でも撮影可"}</small></button>
-              <button type="button" class="btn-scan-sub" id="btn-paper-scan-scanner" title="端末内のJPEG/PDFを選んで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>ファイルから読む<small>JPEG推奨</small></button>
-              <button type="button" class="btn-scan-help" id="btn-scanner-share-help">操作方法を見る</button>
-              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin:0">数量を直すときは左の数量をタップ（テンキーが開きます）。ScanSnapが主操作です。</p>
+              <button type="button" class="btn-scan-main" id="btn-open-scansnap" title="ScanSnap Home を開きます">ScanSnapで読む<small>Homeを開く</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan" title="カメラで撮影" ${state.customer && !state.items.length ? "disabled" : ""}>カメラ<small>${state.customer ? "点数読取" : "客先後でも可"}</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan-scanner" title="ファイルから" ${state.customer && !state.items.length ? "disabled" : ""}>ファイル<small>JPEG推奨</small></button>
+              <button type="button" class="btn-scan-help" id="btn-scanner-share-help">操作方法</button>
             </div>` : `
-            <p style="font-size:12px;color:#5a7a90;line-height:1.45;margin:0;padding:4px 2px">数量をタップするか「テンキーを表示」で入力できます。発行・蓄積は上に常時表示です。</p>
+            <p class="lot-basket-hint">数量タップか「テンキー」で入力。発行・蓄積は上に固定です。</p>
             `)}
           </div>
           <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
           <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
           <div class="right-pane-footer">
-            <button type="button" class="item-add-btn" id="btn-item-add" ${state.customer ? "" : "disabled"}>＋ 品目を追加</button>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn btn-ghost" id="btn-photo-memo" title="${state.customer ? "この客先の写真メモ" : "写真メモ（客先はあとで紐づけ）"}" aria-label="写真メモ" style="padding:6px 10px;font-size:16px;min-width:40px;opacity:.75;color:#1a4a62;background:#eef3f8">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
-              <input type="file" id="photo-memo-input" accept="image/*" capture="environment" style="display:none">
-              <div class="photo-memo-thumbs">${currentPhotoMemos().map(p => `
-                <div class="photo-memo-thumb" style="width:40px;height:40px">
-                  <img src="${p.dataUrl}" alt="写真メモ" data-photo-view="${esc(p.id)}" data-photo-src="memo">
-                  <button type="button" class="photo-del" data-photo-del="${esc(p.id)}" aria-label="写真を削除">×</button>
-                </div>`).join("")}</div>
+            <div class="right-pane-footer-row">
+              <button type="button" class="item-add-btn" id="btn-item-add" ${state.customer ? "" : "disabled"}>＋ 品目を追加</button>
+              <button type="button" class="btn-photo-memo-compact" id="btn-photo-memo" title="${state.customer ? "この客先の写真メモ" : "写真メモ（客先はあとで紐づけ）"}" aria-label="写真メモ">${currentPhotoMemos().length ? `📷${currentPhotoMemos().length}` : "📷"}</button>
             </div>
+            <input type="file" id="photo-memo-input" accept="image/*" capture="environment" style="display:none">
+            <div class="photo-memo-thumbs">${currentPhotoMemos().map(p => `
+              <div class="photo-memo-thumb" style="width:40px;height:40px">
+                <img src="${p.dataUrl}" alt="写真メモ" data-photo-view="${esc(p.id)}" data-photo-src="memo">
+                <button type="button" class="photo-del" data-photo-del="${esc(p.id)}" aria-label="写真を削除">×</button>
+              </div>`).join("")}</div>
           </div>` : ""}
         </aside>
       </div>
@@ -10101,6 +10237,7 @@ function render() {
     ${state.shareDiag ? renderShareDiagPanel() : ""}
     ${state.masterForm ? renderMasterForm() : ""}
     ${state.itemAddOpen ? renderItemAddPanel() : ""}
+    ${state.lotBasketDetailOpen ? renderLotBasketDetailPanel() : ""}
     ${state.photoView ? renderPhotoView() : ""}`;
 
   document.querySelectorAll(".header-tab").forEach(btn => {
