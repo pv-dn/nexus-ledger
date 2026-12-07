@@ -117,7 +117,17 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .list-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1fr);align-items:center;gap:calc(10px * var(--iz));width:100%;box-sizing:border-box;padding:0 calc(5px * var(--iz)) calc(3px * var(--iz));font-size:calc(13px * var(--iz));font-weight:700;color:#888;text-align:center;line-height:1.2}
 .list-head span:first-child{text-align:left;padding-left:0;min-width:0}
 .list-head span:not(:first-child){width:calc(72px * var(--iz))}
-.numpad-wrap{width:var(--numpad-w, 280px);flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden;min-height:0}
+.numpad-wrap{width:var(--rail-w, var(--numpad-w, 280px));flex-shrink:0;background:#fff;border-left:2px solid #1a1a2e;padding:calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));display:flex;flex-direction:column;justify-content:flex-start;gap:calc(8px * var(--ui-scale, 1));align-self:stretch;overflow:hidden;min-height:0;transition:width .18s ease}
+.numpad-wrap.numpad-collapsed{--rail-w:min(220px, var(--numpad-w, 280px))}
+.numpad-wrap.numpad-open{--rail-w:var(--numpad-w, 280px)}
+.right-pane-persistent{display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale, 1));flex-shrink:0}
+.numpad-zone{display:flex;flex-direction:column;gap:8px;flex:1 1 auto;min-height:0;border-top:1px solid #e3edf5;padding-top:8px}
+.btn-numpad-toggle{width:100%;min-height:44px;border:1px solid #9fc4de;border-radius:8px;background:#e8f3fa;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 10px}
+.btn-numpad-toggle[aria-expanded="true"]{background:#0288D1;color:#fff;border-color:#0288D1}
+.numpad-target-card{background:#f7fbfe;border:1px solid #d5e3ef;border-radius:10px;padding:8px 10px;text-align:center;line-height:1.35}
+.numpad-target-card .lbl-mini{font-size:calc(11px * var(--ui-scale, 1));color:#5a7a90;font-weight:700}
+.numpad-target-card .name{font-size:calc(14px * var(--ui-scale, 1));font-weight:800;color:#1a1a2e;margin-top:2px;word-break:break-word}
+.numpad-target-card .qty-now{font-size:calc(22px * var(--ui-scale, 1));font-weight:800;color:#0b5cab;margin-top:4px;font-variant-numeric:tabular-nums}
 .right-pane-mode-toggle{display:flex;flex-shrink:0;gap:4px;padding:3px;border-radius:10px;background:#e8eef3;border:1px solid #c5d6e4}
 .right-pane-mode-btn{flex:1;min-height:48px;border:none;border-radius:8px;background:transparent;color:#1a4a62;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;font-family:inherit;cursor:pointer;padding:8px 6px}
 .right-pane-mode-btn.active{background:#0288D1;color:#fff;box-shadow:0 1px 4px rgba(2,136,209,.35)}
@@ -563,7 +573,9 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v130-lot-basket-a";
+const APP_BUILD = "20261207-v131-numpad-collapse";
+/** 正常動作確認済みの復旧基準（ロット蓄積段階A） */
+const RECOVERY_BASELINE = { build: "20261207-v130-lot-basket-a", commit: "fdedce8" };
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -2309,9 +2321,19 @@ function loadRightPaneMode() {
 
 function setRightPaneMode(mode, persist = true) {
   state.rightPaneMode = mode === "scan" ? "scan" : "manual";
+  // スキャン中心: スキャンへ戻したらテンキーは収納（データは消さない）
+  if (state.rightPaneMode === "scan") state.numpadOpen = false;
   if (persist) {
     try { localStorage.setItem(RIGHT_PANE_MODE_KEY, state.rightPaneMode); } catch {}
   }
+}
+
+function setNumpadOpen(open) {
+  state.numpadOpen = !!open;
+}
+
+function toggleNumpadOpen() {
+  state.numpadOpen = !state.numpadOpen;
 }
 
 function normalizeTabletPreviewProfile(raw) {
@@ -2488,6 +2510,7 @@ state = {
   deliveryDateFromCycle: false,
   lotNo: loadLotNo(),
   lotBasketBusy: false,
+  numpadOpen: false, // 初期は収納。数量タップで展開（開閉で items/buffer は消さない）
   items: [],
   focus: null,
   buffer: "",
@@ -6676,6 +6699,8 @@ function selectCustomer(name) {
   state.focus = null;
   state.buffer = "";
   state.itemAddOpen = false;
+  // 客先切替で前客先の入力対象・バッファが混線しないようにクリア（テンキー開閉状態は維持してよいが安全側で収納）
+  state.numpadOpen = false;
   ensureLotPersists(); // 客先を変えてもロットは維持
   if (!name) {
     state.customer = "";
@@ -6914,7 +6939,9 @@ function setFocus(index, field) {
   }
   state.focus = { index, field: f };
   const item = state.items[index];
-  state.buffer = String(item.outQty || "");
+  state.buffer = String(item?.outQty || "");
+  // 数量タップでテンキー自動展開（収納しても buffer/focus は維持）
+  state.numpadOpen = true;
   render();
 }
 
@@ -7914,12 +7941,22 @@ window.LedgerE2E = {
   readDemoIssueQueue,
   clearDemoIssueQueue,
   setLotNo: (n) => { saveLotNo(String(n || "").trim()); return state.lotNo; },
+  setNumpadOpen: (open) => { setNumpadOpen(open); if (isActiveSession()) render(); },
+  setFocus,
+  selectCustomer,
+  applyBuffer,
+  numpadPress,
+  renderApp: () => { if (isActiveSession()) render(); },
   setIssueTransport: (fn) => { _issueTransport = typeof fn === "function" ? fn : null; },
   getInputSnapshot: () => ({
     customer: state.customer,
     lotNo: state.lotNo,
     deliveryDate: state.deliveryDate,
     tab: state.tab,
+    numpadOpen: !!state.numpadOpen,
+    rightPaneMode: state.rightPaneMode,
+    focus: state.focus ? { ...state.focus } : null,
+    buffer: state.buffer,
     customers: (state.customers || []).map(c => c.name),
     groups: [...(state.groupOrder || [])],
     items: (state.items || []).map(it => ({
@@ -7937,6 +7974,7 @@ window.LedgerE2E = {
     DEMO_ISSUE_QUEUE_KEY,
     LOT_BASKET_KEY,
     APP_BUILD,
+    RECOVERY_BASELINE,
     SHARED_MASTER_DOC
   })
 };
@@ -9924,17 +9962,49 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 }
 
+/**
+ * 日本語IME変換中に render() すると変換が壊れる。
+ * composition 中は state だけ更新し、確定後に再描画する。
+ */
+function bindImeSafeSearchInput(el, setQuery) {
+  if (!el) return;
+  let composing = false;
+  const refresh = () => {
+    render();
+    const again = document.getElementById(el.id);
+    if (again) {
+      again.focus();
+      try {
+        const len = again.value.length;
+        again.setSelectionRange(len, len);
+      } catch {}
+    }
+  };
+  el.addEventListener("compositionstart", () => { composing = true; });
+  el.addEventListener("compositionend", e => {
+    composing = false;
+    setQuery(e.target.value);
+    refresh();
+  });
+  el.oninput = e => {
+    setQuery(e.target.value);
+    if (composing || e.isComposing) return;
+    refresh();
+  };
+}
+
 function render() {
   if (!isActiveSession()) return;
   ensureAppUpdateBanner();
   applyDeviceLayout();
   const showNumpad = state.tab === 0;
-  const focusLabel = state.focus
-    ? `${state.items[state.focus.index]?.name || ""} の数量`
+  const focusItem = state.focus ? state.items[state.focus.index] : null;
+  const focusName = focusItem ? (focusItem.name || "") : "";
+  const focusQtyDisp = state.focus
+    ? (state.buffer === "" ? "—" : state.buffer)
     : "";
-  const numpadHint = focusLabel
-    ? `入力中：<strong>${esc(focusLabel)}</strong>`
-    : "数量をタップしてください";
+  const numpadOpen = !!(showNumpad && state.numpadOpen);
+  const railClass = numpadOpen ? "numpad-open" : "numpad-collapsed";
 
   document.getElementById("root").innerHTML = `
     <div class="app">
@@ -9968,37 +10038,45 @@ function render() {
         <main class="main">
           ${state.loading ? `<div class="empty">読込中…</div>` : state.tab === 0 ? renderInputTab() : `<div class="main-scroll">${state.tab === 1 ? renderHistoryTab() : renderMasterTab()}</div>`}
         </main>
-        <aside class="numpad-wrap${showNumpad ? "" : " hidden"}${state.focus || state.rightPaneMode === "scan" ? "" : " disabled"}" aria-label="右操作ペイン">
+        <aside class="numpad-wrap ${railClass}${showNumpad ? "" : " hidden"}" aria-label="右操作ペイン">
           ${state.tab === 0 ? `
-          <div class="right-pane-mode-toggle" role="tablist" aria-label="スキャンと手入力の切替">
-            <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "scan" ? " active" : ""}" id="btn-right-mode-scan" role="tab" aria-selected="${state.rightPaneMode === "scan" ? "true" : "false"}">スキャン</button>
-            <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "manual" ? " active" : ""}" id="btn-right-mode-manual" role="tab" aria-selected="${state.rightPaneMode === "manual" ? "true" : "false"}">手入力</button>
-          </div>` : ""}
-          <div class="sidebar-actions">
-            <button type="button" class="btn btn-issue" id="btn-issue">伝票を発行</button>
-            <button type="button" class="btn btn-lot-accum" id="btn-lot-accum" ${state.lotNo && state.customer ? "" : "disabled"}>ロットに蓄積</button>
-            ${state.tab === 0 ? renderLotBasketPanel() : ""}
+          <div class="right-pane-persistent">
+            <div class="right-pane-mode-toggle" role="tablist" aria-label="スキャンと手入力の切替">
+              <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "scan" ? " active" : ""}" id="btn-right-mode-scan" role="tab" aria-selected="${state.rightPaneMode === "scan" ? "true" : "false"}">スキャン</button>
+              <button type="button" class="right-pane-mode-btn${state.rightPaneMode === "manual" ? " active" : ""}" id="btn-right-mode-manual" role="tab" aria-selected="${state.rightPaneMode === "manual" ? "true" : "false"}">手入力</button>
+            </div>
+            <div class="sidebar-actions">
+              <button type="button" class="btn btn-issue" id="btn-issue">伝票を発行</button>
+              <button type="button" class="btn btn-lot-accum" id="btn-lot-accum" ${state.lotNo && state.customer ? "" : "disabled"}>ロットに蓄積</button>
+              ${renderLotBasketPanel()}
+            </div>
           </div>
-          <div class="right-pane-body">
-            ${state.tab === 0 && state.rightPaneMode === "scan" ? `
-            <div class="right-pane-scan">
-              <button type="button" class="btn-scan-main" id="btn-open-scansnap" title="ScanSnap Home を開きます。スキャン後に共有でこのアプリへ送ってください">ScanSnapで読む<small>ScanSnap Home を開く</small></button>
-              <button type="button" class="btn-scan-sub" id="btn-paper-scan" title="カメラで台帳を撮って点数を読み取ります（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>カメラで撮影<small>${state.customer ? "点数が自動で入ります" : "客先未選択でも撮影可"}</small></button>
-              <button type="button" class="btn-scan-sub" id="btn-paper-scan-scanner" title="端末内のJPEG/PDFを選んで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>ファイルから読む<small>JPEG推奨</small></button>
-              <button type="button" class="btn-scan-help" id="btn-scanner-share-help">操作方法を見る</button>
-              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin:0">読み取り後は「手入力」に切り替わり、テンキーで点数を直せます。</p>
-            </div>` : `
-            <div class="right-pane-manual">
-              <div class="numpad-target">${numpadHint}</div>
-              <div class="numpad">
+          <div class="numpad-zone">
+            <button type="button" class="btn-numpad-toggle" id="btn-numpad-toggle" aria-expanded="${numpadOpen ? "true" : "false"}">${numpadOpen ? "テンキーを収納" : "テンキーを表示"}</button>
+            ${numpadOpen ? `
+            <div class="right-pane-manual" id="numpad-panel">
+              <div class="numpad-target-card" id="numpad-target">
+                <div class="lbl-mini">${state.focus ? "入力中の品目" : "数量欄をタップしてください"}</div>
+                <div class="name">${state.focus ? esc(focusName || "（品名なし）") : "—"}</div>
+                <div class="qty-now">${state.focus ? esc(String(focusQtyDisp)) : ""}</div>
+              </div>
+              <div class="numpad" aria-label="テンキー">
                 ${["7","8","9","4","5","6","1","2","3"].map(n => `<button type="button" class="nk" data-k="${n}">${n}</button>`).join("")}
                 <button type="button" class="nk del" data-k="del">DEL</button>
                 <button type="button" class="nk" data-k="0">0</button>
                 <button type="button" class="nk enter" data-k="enter">ENTER</button>
               </div>
-            </div>`}
+            </div>` : (state.rightPaneMode === "scan" ? `
+            <div class="right-pane-scan">
+              <button type="button" class="btn-scan-main" id="btn-open-scansnap" title="ScanSnap Home を開きます。スキャン後に共有でこのアプリへ送ってください">ScanSnapで読む<small>ScanSnap Home を開く</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan" title="カメラで台帳を撮って点数を読み取ります（客先は撮影後でも選べます）" ${state.customer && !state.items.length ? "disabled" : ""}>カメラで撮影<small>${state.customer ? "点数が自動で入ります" : "客先未選択でも撮影可"}</small></button>
+              <button type="button" class="btn-scan-sub" id="btn-paper-scan-scanner" title="端末内のJPEG/PDFを選んで読み取ります" ${state.customer && !state.items.length ? "disabled" : ""}>ファイルから読む<small>JPEG推奨</small></button>
+              <button type="button" class="btn-scan-help" id="btn-scanner-share-help">操作方法を見る</button>
+              <p style="font-size:11px;color:#5a7a90;line-height:1.45;margin:0">数量を直すときは左の数量をタップ（テンキーが開きます）。ScanSnapが主操作です。</p>
+            </div>` : `
+            <p style="font-size:12px;color:#5a7a90;line-height:1.45;margin:0;padding:4px 2px">数量をタップするか「テンキーを表示」で入力できます。発行・蓄積は上に常時表示です。</p>
+            `)}
           </div>
-          ${state.tab === 0 ? `
           <input type="file" id="paper-scan-input" accept="image/*" capture="environment" style="display:none">
           <input type="file" id="paper-scan-scanner-input" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf" style="display:none">
           <div class="right-pane-footer">
@@ -10163,19 +10241,7 @@ function render() {
         render();
       };
     }
-    const queryInput = document.getElementById("item-add-query");
-    if (queryInput) {
-      queryInput.oninput = e => {
-        state.itemAddQuery = e.target.value;
-        render();
-        const q = document.getElementById("item-add-query");
-        if (q) {
-          q.focus();
-          const len = q.value.length;
-          q.setSelectionRange(len, len);
-        }
-      };
-    }
+    bindImeSafeSearchInput(document.getElementById("item-add-query"), v => { state.itemAddQuery = v; });
     const hits = searchMasterItems(state.itemAddQuery, state.itemAddKanaRow);
     document.querySelectorAll("[data-add-hit]").forEach(btn => {
       btn.onclick = () => {
@@ -10205,6 +10271,13 @@ function render() {
   if (modeManualBtn) {
     modeManualBtn.onclick = () => {
       setRightPaneMode("manual");
+      render();
+    };
+  }
+  const numpadToggle = document.getElementById("btn-numpad-toggle");
+  if (numpadToggle) {
+    numpadToggle.onclick = () => {
+      toggleNumpadOpen();
       render();
     };
   }
@@ -10536,19 +10609,7 @@ function render() {
       state.masterItemKanaRow = e.target.value;
       render();
     };
-    const masterQuery = document.getElementById("master-item-query");
-    if (masterQuery) {
-      masterQuery.oninput = e => {
-        state.masterItemQuery = e.target.value;
-        render();
-        const q = document.getElementById("master-item-query");
-        if (q) {
-          q.focus();
-          const len = q.value.length;
-          q.setSelectionRange(len, len);
-        }
-      };
-    }
+    bindImeSafeSearchInput(document.getElementById("master-item-query"), v => { state.masterItemQuery = v; });
     document.querySelectorAll("[data-master-cols]").forEach(btn => {
       btn.onclick = () => setMasterItemCols(+btn.dataset.masterCols);
     });
@@ -10601,18 +10662,10 @@ function render() {
       render();
     };
   }
-  const formSearchQuery = document.getElementById("master-form-search-query");
-  if (formSearchQuery && state.masterForm) {
-    formSearchQuery.oninput = e => {
-      state.masterForm.searchQuery = e.target.value;
-      render();
-      const q = document.getElementById("master-form-search-query");
-      if (q) {
-        q.focus();
-        const len = q.value.length;
-        q.setSelectionRange(len, len);
-      }
-    };
+  if (state.masterForm) {
+    bindImeSafeSearchInput(document.getElementById("master-form-search-query"), v => {
+      if (state.masterForm) state.masterForm.searchQuery = v;
+    });
   }
   if (state.masterForm?.kind === "item" && state.masterForm.mode === "add") {
     const custName = state.masterForm.customer || state.masterCustomer;

@@ -909,3 +909,39 @@ ScanSnap前は段階Aを架空データで回せば、OCR差し替え後も同�
 
 - `APP_BUILD` / SW: `20261207-v130-lot-basket-a`
 - 門番: `npm run deploy:gate`
+
+---
+
+## 2026-12-07 — v131 テンキー収納式（右レール常駐）
+
+### 実装
+
+- 初期収納。数量タップで展開。手動「テンキーを表示／収納」
+- 常駐ゾーン: スキャン／手入力切替・伝票発行・ロット蓄積・一括送信（開閉で隠れない）
+- テンキーゾーン: 品名・現在数量の明示＋既存 `setFocus` / `numpadPress` / `applyBuffer`
+- ENTER 連続入力維持。最終品目でも自動収納しない
+- 開閉で数量データは消さない。客先切替時は focus/buffer クリア＋収納（混線防止）
+- スキャンへ戻すとテンキー収納（ScanSnap主操作）
+- 数量セルは非 input のまま（Android ソフトキーボード二重表示を避ける）
+- 縦向きボトムシートは今回見送り
+
+### 品目検索の日本語入力（別件調査）
+
+**原因:** `#item-add-query` / `#master-item-query` / `#master-form-search-query` が `oninput` のたびに `render()` しており、IME 変換中に DOM が作り直されて変換が壊れる。
+
+**対応:** `bindImeSafeSearchInput` を追加。`compositionstart`〜`compositionend` の間は再描画せず、確定後に検索更新。
+
+### 復旧基準
+
+- 正常確認済み v130（ロット蓄積）: commit `fdedce8` / `20261207-v130-lot-basket-a`
+- コード上 `RECOVERY_BASELINE` に記録
+
+### 試験
+
+- `npm run verify:e2e-numpad` … 収納／展開／全キー／連続入力／客先切替／TE10 ideal·typical·strict／ロット回帰
+- `npm run verify:e2e-lot-basket` 回帰 PASS
+
+### 版
+
+- `APP_BUILD` / SW: `20261207-v131-numpad-collapse`
+- 門番: `npm run deploy:gate`

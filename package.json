@@ -9,6 +9,7 @@
     "verify:e2e-fiction": "node scripts/verify-e2e-fiction-pipeline.mjs",
     "verify:e2e-fiction-ui": "node scripts/verify-e2e-fiction-ui.mjs",
     "verify:e2e-lot-basket": "node scripts/verify-e2e-lot-basket.mjs",
+    "verify:e2e-numpad": "node scripts/verify-e2e-numpad-collapse.mjs",
     "predeploy": "node scripts/predeploy-check.mjs",
     "deploy:gate": "node scripts/deploy-ledger-gate.mjs"
   },
