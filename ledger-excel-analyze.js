@@ -15,7 +15,7 @@
     ignore: ["洗い", "仕上げ", "包装", "単価", "金額", "備考"]
   };
   const NOTE_PREFIX = /^(※|＊|\*|注意|備考|合計|小計|以上|以下|空欄|予備)/;
-  const ANALYZER = "ledger-excel-analyze/v6-merge-diag-alias";
+  const ANALYZER = "ledger-excel-analyze/v8-item-cross-global";
 
   let _xlsxLoading = null;
 
@@ -136,7 +136,7 @@
     return { matrix, types, formulas, mergeFlags, merges, sheetKeys, rangeOrigin: { r: range.s.r, c: range.s.c } };
   }
 
-  /** 品目照合用（手入力の normalizeItemName に合わせる。会社略称は剥がさない） */
+  /** 品目照合用（手入力の normalizeItemName に合わせる。会社略称は剥がさない。先頭Rは削除しない） */
   function normItemKey(s) {
     return String(s || "")
       .normalize("NFKC")
@@ -144,6 +144,29 @@
       .replace(/[\r\n\t]+/g, "")
       .replace(/[\s　]+/g, "")
       .toLowerCase();
+  }
+
+  /**
+   * 先頭の R/Ｒ = レンタル品。半角・全角は NFKC 後に同一視。
+   * RありとRなしは業務上の別品目（照合禁止）。
+   */
+  function itemRentalFlag(s) {
+    const t = String(s || "")
+      .normalize("NFKC")
+      .replace(/[\u200B-\u200D\uFEFF\u2060\u00A0]/g, "")
+      .replace(/[\s　]+/g, "");
+    if (!t) return false;
+    const c = t.charAt(0);
+    return c === "R" || c === "r" || c === "Ｒ" || c === "ｒ";
+  }
+
+  function itemsRentalCompatible(a, b) {
+    return itemRentalFlag(a) === itemRentalFlag(b);
+  }
+
+  /** Rを除いた比較用（R衝突検出のみ。通常照合キーには使わない） */
+  function normItemKeyStripRental(s) {
+    return normItemKey(s).replace(/^r+/, "");
   }
 
   function classifyHeader(text) {
@@ -222,6 +245,10 @@
     const formulas = (aux && aux.formulas) || [];
     const mergeFlags = (aux && aux.mergeFlags) || [];
     const merges = (aux && aux.merges) || [];
+    /** { [customerId]: { [excelItemNormKey]: masterItemName } } */
+    const itemAliases = (aux && aux.itemAliases) || {};
+    /** { [excelItemNormKey]: masterItemName } — 条件付きのみ適用 */
+    const globalItemAliases = (aux && aux.globalItemAliases) || {};
     const maxR = matrix.length;
     const maxC = matrix.reduce((m, r) => Math.max(m, (r || []).length), 0);
 
@@ -521,6 +548,7 @@
       const itemNames = extractItems(band.headerRow, endRow, band.itemCol);
 
       const customerItemKeys = new Set();
+      const customerItemNames = [];
       let customerItemsRawCount = 0;
       if (meta.customerId || meta.customerName) {
         const list = getItemsForCustomer(meta.customerName || meta.customerId) || [];
@@ -529,18 +557,67 @@
           const k = normItemKey(p.name);
           if (k) customerItemKeys.add(k);
           if (p.code) customerItemKeys.add(normItemKey(p.code));
+          if (p.name) customerItemNames.push(String(p.name));
         });
       }
+      const custItemAliasMap = (meta.customerId && itemAliases[String(meta.customerId)]) || {};
 
       const itemMatch = itemNames.map(name => {
-        const k = normItemKey(name);
-        const globalMatched = allItemKeys.has(k);
+        const rawKey = normItemKey(name);
+        let aliasName = rawKey ? custItemAliasMap[rawKey] : "";
+        let aliasSource = aliasName ? "customer" : "";
+        if (aliasName && !itemsRentalCompatible(name, aliasName)) {
+          aliasName = "";
+          aliasSource = "";
+        }
+        if (aliasName && !customerItemKeys.has(normItemKey(aliasName))) {
+          aliasName = "";
+          aliasSource = "";
+        }
+        // 客先エイリアスが無いときだけグローバル辞書を条件付き適用（無条件適用禁止）
+        if (!aliasName && rawKey && globalItemAliases[rawKey]) {
+          const gName = globalItemAliases[rawKey];
+          if (itemsRentalCompatible(name, gName) && customerItemKeys.has(normItemKey(gName))) {
+            aliasName = gName;
+            aliasSource = "global";
+          }
+        }
+        const resolved = aliasName || name;
+        const k = normItemKey(resolved);
+        const globalMatched = allItemKeys.has(k) || allItemKeys.has(rawKey);
         const customerMatched = meta.customerId ? customerItemKeys.has(k) : false;
+        let mismatchKind = null;
+        let suggestedGlobal = null;
+        if (!meta.customerId) {
+          mismatchKind = "customer_pending";
+        } else if (!customerMatched) {
+          const hasCompatCustomerCand = customerItemNames.some(mn =>
+            itemsRentalCompatible(name, mn) && normItemKey(mn) !== rawKey
+          );
+          const rentalConflict = customerItemNames.some(mn => {
+            if (itemsRentalCompatible(name, mn)) return false;
+            const sa = normItemKeyStripRental(name);
+            const sb = normItemKeyStripRental(mn);
+            return !!(sa && sb && (sa === sb || sa.includes(sb) || sb.includes(sa)));
+          });
+          const globalExact = allItemKeys.has(rawKey) || allItemKeys.has(k);
+          if (rentalConflict && !hasCompatCustomerCand) mismatchKind = "rental_conflict";
+          else if (hasCompatCustomerCand) mismatchKind = "name_diff";
+          else if (globalExact) mismatchKind = "not_in_customer_prices";
+          else mismatchKind = "not_in_global";
+          if (rawKey && globalItemAliases[rawKey]) suggestedGlobal = globalItemAliases[rawKey];
+        }
         return {
           name,
+          resolvedName: resolved,
+          usedAlias: !!aliasName,
+          aliasSource: aliasSource || null,
+          suggestedGlobal,
           globalMatched,
           customerMatched,
-          matched: meta.customerId ? customerMatched : false
+          matched: meta.customerId ? customerMatched : false,
+          mismatchKind,
+          rental: itemRentalFlag(name)
         };
       });
 
@@ -680,6 +757,9 @@
     const getItems = (opts && opts.getItemsForCustomer) || (() => []);
     /** { excelKey: masterName } — 利用者が確定した紐づけ（マスタ本体は改変しない） */
     const aliases = (opts && opts.customerAliases) || {};
+    /** { [customerId]: { [excelItemNormKey]: masterItemName } } */
+    const itemAliases = (opts && opts.itemAliases) || {};
+    const globalItemAliases = (opts && opts.globalItemAliases) || {};
     const customerIndex = new Map();
     customers.forEach(c => {
       const k = normKey(c.name);
@@ -732,7 +812,7 @@
         const maybeDrawings = sheetKeys.some(k => /draw|image|vml|shape/i.test(k));
 
         const blocks = detectBlocks2D(matrix, customerIndex, allItemKeys, getItems, {
-          types, formulas, mergeFlags, merges
+          types, formulas, mergeFlags, merges, itemAliases, globalItemAliases
         });
 
         const vocabSafe = new Set();
@@ -1006,6 +1086,9 @@
     buildAnonymousDiagnosticReport,
     detectBlocks2D,
     normKey,
-    normItemKey
+    normItemKey,
+    itemRentalFlag,
+    itemsRentalCompatible,
+    normItemKeyStripRental
   };
 })(typeof window !== "undefined" ? window : globalThis);

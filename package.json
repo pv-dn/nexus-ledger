@@ -6,6 +6,7 @@
     "probe:te10": "node scripts/te10-layout-probe.mjs",
     "probe:browser": "node _ui_browser_probe.mjs",
     "verify:boot": "node scripts/verify-boot-parse.mjs && node scripts/verify-boot-smoke.mjs",
+    "verify:e2e-fiction": "node scripts/verify-e2e-fiction-pipeline.mjs",
     "predeploy": "node scripts/predeploy-check.mjs",
     "deploy:gate": "node scripts/deploy-ledger-gate.mjs"
   },

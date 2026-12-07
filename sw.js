@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v120b-bootfix";
+const CACHE_NAME = "nexus-ledger-v128-e2e-rehearsal";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -15,7 +15,7 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261206-v120b-bootfix";
+const SW_BUILD = "20261207-v128-e2e-rehearsal";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;

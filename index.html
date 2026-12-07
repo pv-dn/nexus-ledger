@@ -373,9 +373,10 @@ const HISTORY_MONTHS = 2;
 const MASTER_CUST_KEY = "lg_primus_master_customers";
 const MASTER_ITEMS_KEY = "lg_primus_master_items";
 const MASTER_GROUP_KEY = "lg_primus_master_groups";
-// デモURL: https://pv-dn.github.io/primus-ledger-demo/（旧: purims-ledger-demo も可）
-// デモ運用は終了（デモ用の保存先・入口は使わない）。本番の動きは変えない。
-const IS_DEMO = false;
+// 総合試験・隔離: ?demo=1 または *-demo パス（伝票 purims と同じ判定）
+// 門番本番URLに ?demo=1 を付けたときだけ demo キュー／v14_demo を使う。通常は本番キーのまま。
+const IS_DEMO = /\/(?:ledger|primus|purims)-demo(\/|$)/i.test(location.pathname)
+  || /(?:^|[?&])demo=1(?:&|$)/.test(location.search);
 /** お試しURLは trial、仮運用/ローカル試用は demo（本番クラウドと分離） */
 const DEMO_STORE = IS_DEMO ? "trial" : "demo";
 /** 仮運用キャッシュも自社混入キー（lg_master_*_demo）と分離 */
@@ -547,7 +548,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261206-v120b-bootfix";
+const APP_BUILD = "20261207-v128-e2e-rehearsal";
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -1539,12 +1540,23 @@ async function pushSharedMastersCloud() {
 
 async function issueToSlip() {
   applyBuffer();
+  // 開発ホストから誤って本番キューへ書かない
+  if (IS_PAPER_WARP_DEV_HOST && !IS_DEMO) {
+    toast("開発ホストからは本番キューへ送れません。URLに ?demo=1 を付けて隔離試験してください", "error");
+    return;
+  }
   if (!state.customer) { toast("客先を選択してください", "error"); return; }
   if (!state.lotNo) { toast("ロット番号を選んでください", "error"); return; }
+  const held = state.items.filter(it => Number(it.outQty) > 0 && (it.sendHold || !String(it.code || "").trim()));
   const items = state.items
-    .filter(it => Number(it.outQty) > 0)
+    .filter(it => Number(it.outQty) > 0 && !it.sendHold && String(it.code || "").trim())
     .map(it => ({ code: it.code, name: it.name, qty: Number(it.outQty) }));
-  if (!items.length) { toast("数量を入力してください", "error"); return; }
+  if (!items.length) {
+    toast(held.length
+      ? "送信できる確定品目がありません（色・寸法・コード未確定の行は送りません）"
+      : "数量を入力してください", "error");
+    return;
+  }
   if (IS_DEMO) pushMastersToSlipBridge();
   const payload = {
     client: state.customer,
@@ -1553,29 +1565,33 @@ async function issueToSlip() {
     items,
     at: new Date().toISOString(),
     status: "pending",
-    source: "ledger"
+    source: "ledger",
+    demo: !!IS_DEMO
   };
-  // 同一ブラウザ用の互換
+  // 同一ブラウザ用の互換（オフラインでも残す）
   try { localStorage.setItem(BRIDGE_ISSUE_KEY, JSON.stringify(payload)); } catch {}
   const offlineNow = !navigator.onLine;
   try {
-    // 端末キャッシュ経由でキューに載せる（オフライン時は復帰後に同期）
     await addDoc(collection(db, ISSUE_PENDING_COL), payload);
+    const heldNote = held.length ? `（未確定 ${held.length} 行は除外）` : "";
     toast(
       offlineNow
-        ? "送信待ちに入れました。ネット復帰後に伝票へ届きます"
-        : "PCの伝票アプリへ送りました。PCでログインすると取り込まれます"
+        ? `送信待ちに入れました。ネット復帰後に伝票へ届きます${heldNote}`
+        : (IS_DEMO
+          ? `デモキューへ送りました（${ISSUE_PENDING_COL}）${heldNote}`
+          : `PCの伝票アプリへ送りました。PCでログインすると取り込まれます${heldNote}`)
     );
   } catch (e) {
     console.error(e);
     const code = e && e.code ? String(e.code) : "";
     const msg = String(e && e.message || "");
+    // 通信失敗でも localStorage に残しているので消失しない
     toast(
       code.includes("permission") || /permission|insufficient|denied/i.test(msg)
-        ? "送信権限エラーです。管理者に連絡してください"
+        ? "送信権限エラーです。管理者に連絡してください（端末内キューは保持）"
         : offlineNow
-          ? "オフラインのため送信キューに載せられませんでした。ネットを確認して再送してください"
-          : "伝票への送信に失敗しました。ネット接続を確認してください",
+          ? "オフラインのためクラウドへは未送信。端末内には保持しています"
+          : "伝票へのクラウド送信に失敗。端末内キューは保持しています",
       "error"
     );
   }
@@ -1968,7 +1984,10 @@ state = {
       busy: false,
       result: null,
       lastAnonText: "",
-      error: ""
+      lastDiagText: "",
+      error: "",
+      /** 再解析用に保持（ページ再読込後は消える） */
+      files: null
     }
   },
   groupOrder: [],
@@ -2849,6 +2868,7 @@ function cleanPaperItemOcrText(s) {
     .trim();
 }
 function scoreItemNameMatch(ocrText, itemName) {
+  if (!itemsRentalCompatible(ocrText, itemName)) return 0; // Rあり/なしは候補にも出さない
   const a = normalizeItemName(ocrText);
   const b = normalizeItemName(itemName);
   if (!a || !b) return 0;
@@ -6110,11 +6130,29 @@ function searchMasterItems(q, kanaRow = "") {
 }
 
 function normalizeItemName(name) {
+  // 先頭R（レンタル）は削除しない。全角Ｒは NFKC で半角Rと同視
   return String(name || "")
     .trim()
     .normalize("NFKC")
     .replace(/[\s　]+/g, "")
     .toLowerCase();
+}
+
+/** 先頭 R/Ｒ = レンタル。RありとRなしは別品目（照合禁止） */
+function itemRentalFlag(name) {
+  if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.itemRentalFlag) {
+    return LedgerExcelAnalyze.itemRentalFlag(name);
+  }
+  const t = String(name || "").normalize("NFKC").replace(/[\s　]+/g, "");
+  if (!t) return false;
+  const c = t.charAt(0);
+  return c === "R" || c === "r" || c === "Ｒ" || c === "ｒ";
+}
+function itemsRentalCompatible(a, b) {
+  if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.itemsRentalCompatible) {
+    return LedgerExcelAnalyze.itemsRentalCompatible(a, b);
+  }
+  return itemRentalFlag(a) === itemRentalFlag(b);
 }
 
 /** 登録済み品目を探す（当客先優先、なければ全体） */
@@ -6752,6 +6790,85 @@ function newTplDraftFromPaperForm() {
   return d;
 }
 
+/**
+ * 架空の読み取り結果（OCRと同じ行形）。ScanSnap後はこの生成だけ実OCRに差し替える。
+ * 色・寸法系は点数を空け needsAttrConfirm（未確定のまま送信しない）。
+ */
+function makeFictionalTplReadResults(tpl, qtyByIndex) {
+  const qmap = qtyByIndex && typeof qtyByIndex === "object" ? qtyByIndex : null;
+  return (tpl.rows || []).filter(r => r && r.enabled).map((r, n) => {
+    const label = r.itemLabel || r.printedName || "";
+    const sensitive = typeof itemNeedsAttrIndividualConfirm === "function"
+      ? itemNeedsAttrIndividualConfirm(label)
+      : /のれん|暖簾|クロス|トーション|[0-9]+[×xX*][0-9]+|[φΦ][0-9]+/.test(String(label));
+    const hasCode = !!(r.itemCode && String(r.itemCode).trim());
+    const defaultQty = qmap && qmap[r.index] != null ? String(qmap[r.index]) : String((n % 3) + 1);
+    const uncertain = sensitive || !hasCode;
+    return {
+      index: r.index,
+      printedName: r.printedName || "",
+      itemLabel: label,
+      itemCode: r.itemCode || "",
+      qty: uncertain ? "" : defaultQty,
+      raw: uncertain ? (sensitive ? "fiction:attr_review" : "fiction:no_code") : `fiction:${defaultQty}`,
+      thumb: "",
+      fiction: true,
+      needsAttrConfirm: sensitive,
+      uncertain
+    };
+  });
+}
+
+/** 試験読取結果 → 入力画面の数量（既存の反映と同じ思想。未確定は sendHold） */
+function applyTplLabResultsToLedgerInput(tpl, results) {
+  if (!tpl) return { filled: 0, held: 0 };
+  const byIndex = Object.fromEntries((results || []).map(r => [r.index, r]));
+  const custName = tpl.customerLabel || tpl.customerId || "";
+  const cust = (state.customers || []).find(c =>
+    String(c.id) === String(tpl.customerId) || c.name === tpl.customerLabel || c.name === custName
+  );
+  if (cust) {
+    state.customer = cust.name;
+    loadCustomerItems(cust.name);
+  } else {
+    state.customer = custName || "（試験客先）";
+    state.items = (tpl.rows || []).filter(r => r && r.enabled).map(r => ({
+      code: r.itemCode || "",
+      name: r.itemLabel || r.printedName || "",
+      inQty: "",
+      outQty: ""
+    }));
+  }
+  let filled = 0;
+  let held = 0;
+  state.items = state.items.map(it => {
+    const row = (tpl.rows || []).find(r =>
+      (r.itemCode && r.itemCode === it.code) ||
+      (r.itemLabel && r.itemLabel === it.name) ||
+      (r.printedName && r.printedName === it.name)
+    );
+    const res = row ? byIndex[row.index] : null;
+    if (!res) return { ...it, sendHold: false };
+    // 色・寸法は確認チェック後のみ送信可（needsAttrConfirm だけ見ると確認後も永久保留になる）
+    const attrBlocked = !!(res.needsAttrConfirm && !res.attrConfirmed);
+    const noCode = !String(res.itemCode || it.code || "").trim();
+    const block = !!(attrBlocked || noCode || (!res.needsAttrConfirm && res.uncertain));
+    const q = String(res.qty || "").trim();
+    if (block) {
+      held += 1;
+      return { ...it, code: res.itemCode || it.code, outQty: q, sendHold: true };
+    }
+    if (q) filled += 1;
+    return { ...it, code: res.itemCode || it.code, outQty: q, sendHold: false };
+  });
+  if (!state.lotNo) state.lotNo = "1";
+  ensureLotPersists();
+  setRightPaneMode("manual");
+  state.tab = "input";
+  state.tplLab.view = "list";
+  return { filled, held };
+}
+
 /** テンプレ座標のみで点数OCR（品名OCRなし・本番反映なし） */
 async function ocrTemplateTensuOnly(dataUrl, tpl, onProgress) {
   const Tesseract = await ensureTesseract();
@@ -6840,11 +6957,18 @@ function renderTplLabSection() {
   return banner + renderTplLabList();
 }
 
+function tplLabStatusLabel(t) {
+  if (t && t.labMeta && t.labMeta.readVerifiedAt) return "読取検証済";
+  return "登録済";
+}
+
 function renderTplLabList() {
   const rows = (state.tplLab.list || []).map(t => `
     <div class="master-row">
       <div class="master-row-body">
-        <div class="master-row-title">${esc(t.customerLabel || t.customerId || "(客先未設定)")}</div>
+        <div class="master-row-title">${esc(t.customerLabel || t.customerId || "(客先未設定)")}
+          <span style="font-size:11px;font-weight:700;margin-left:8px;padding:2px 8px;border-radius:999px;background:${t.labMeta && t.labMeta.readVerifiedAt ? "#e7f6ed" : "#eef3f8"};color:${t.labMeta && t.labMeta.readVerifiedAt ? "#1b7a3d" : "#3a5a78"}">${esc(tplLabStatusLabel(t))}</span>
+        </div>
         <div class="master-row-meta">${esc(t.templateId)} · 行 ${(t.rows || []).filter(r => r.enabled).length} · 更新 ${esc((t.updatedAt || "").slice(0, 19).replace("T", " "))}</div>
       </div>
       <div class="master-row-actions">
@@ -6855,21 +6979,772 @@ function renderTplLabList() {
       </div>
     </div>`).join("");
   return `
-    <p class="sync-note" style="margin:0 0 10px">PCでの登録を想定。架空サンプルは <code>docs/samples/</code>。実客先はご自身で取込。</p>
+    <p class="sync-note" style="margin:0 0 10px">PCでの登録を想定。Excelから登録可能な客先をまとめて登録 → 試験読取で確認。実客先データは外部に送りません。</p>
     <div class="master-toolbar-actions" style="flex-wrap:wrap;gap:8px">
-      <button type="button" class="master-add" id="tpl-excel-open">Excel一括（解析のみ）</button>
+      <button type="button" class="master-add" id="tpl-excel-open">Excelから登録</button>
       <button type="button" class="master-add" id="tpl-new">＋ 個別登録</button>
-      <button type="button" class="btn" id="tpl-import">バックアップから復元</button>
+      <button type="button" class="btn" id="tpl-pack-export">一括バックアップ（移行用）</button>
+      <button type="button" class="btn" id="tpl-pack-import">一括復元（既存保護）</button>
+      <button type="button" class="btn" id="tpl-import">単体バックアップから復元</button>
       <button type="button" class="btn" id="tpl-load-sample">架空サンプルを読込</button>
       <input type="file" id="tpl-import-file" accept="application/json,.json" hidden>
+      <input type="file" id="tpl-pack-import-file" accept="application/json,.json" hidden>
     </div>
+    <p class="sync-note" style="margin:8px 0 0">一括バックアップにはテンプレート・読取検証・客先／品目エイリアス・グローバル辞書・共通レイアウトIDを含めます。復元は既存を上書きせず不足分だけ追加し、R・色・寸法ルールで不正エイリアスを除外します。</p>
     <div class="master-list" style="margin-top:12px">${rows || `<div class="empty" style="padding:24px">テンプレートがありません</div>`}</div>`;
+}
+
+const EXCEL_CUSTOMER_ALIAS_KEY = "lg_excel_customer_aliases_v1";
+const EXCEL_ITEM_ALIAS_KEY = "lg_excel_item_aliases_v1";
+/** Excel表記→マスタ品目。客先への適用は条件付きのみ */
+const EXCEL_ITEM_GLOBAL_ALIAS_KEY = "lg_excel_item_global_aliases_v1";
+/** 一括確定の自動チェック用。記憶は確定ボタンまでしない */
+const EXCEL_ALIAS_CLEAR_SCORE = 88;
+const EXCEL_ALIAS_CLEAR_GAP = 10;
+const EXCEL_ALIAS_SHOW_MIN = 55;
+/** 品目は類似度だけでは自動確定しない。候補提示の下限のみ */
+const EXCEL_ITEM_CAND_MIN = 72;
+const EXCEL_ITEM_CLEAR_SCORE = 96;
+const EXCEL_ITEM_CLEAR_GAP = 12;
+
+function loadExcelCustomerAliases() {
+  try { return JSON.parse(localStorage.getItem(EXCEL_CUSTOMER_ALIAS_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveExcelCustomerAliases(map) {
+  localStorage.setItem(EXCEL_CUSTOMER_ALIAS_KEY, JSON.stringify(map || {}));
+}
+function loadExcelItemAliases() {
+  try { return JSON.parse(localStorage.getItem(EXCEL_ITEM_ALIAS_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveExcelItemAliases(map) {
+  localStorage.setItem(EXCEL_ITEM_ALIAS_KEY, JSON.stringify(map || {}));
+}
+function loadExcelItemGlobalAliases() {
+  try { return JSON.parse(localStorage.getItem(EXCEL_ITEM_GLOBAL_ALIAS_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveExcelItemGlobalAliases(map) {
+  localStorage.setItem(EXCEL_ITEM_GLOBAL_ALIAS_KEY, JSON.stringify(map || {}));
+}
+
+const MIGRATION_PACK_FORMAT = "nexus-ledger-migration-pack";
+const MIGRATION_PACK_VERSION = 1;
+
+/** 客先名エイリアス（品目ルールは適用しない） */
+function sanitizePlainAliasMapForRestore(map) {
+  const out = {};
+  let dropped = 0;
+  Object.entries(map || {}).forEach(([excelKey, masterName]) => {
+    const ek = String(excelKey || "").trim();
+    const mn = String(masterName || "").trim();
+    if (!ek || !mn) { dropped += 1; return; }
+    out[ek] = mn;
+  });
+  return { map: out, dropped };
+}
+
+/** グローバル品目エイリアス: R／色・寸法ルールで再検証 */
+function sanitizeGlobalItemAliasesForRestore(map) {
+  const out = {};
+  let dropped = 0;
+  Object.entries(map || {}).forEach(([excelKey, masterName]) => {
+    const ek = String(excelKey || "").trim();
+    const mn = String(masterName || "").trim();
+    if (!ek || !mn) { dropped += 1; return; }
+    if (!itemsRentalCompatible(ek, mn)) { dropped += 1; return; }
+    if (itemAttrAliasBlockReason(ek, mn)) { dropped += 1; return; }
+    out[ek] = mn;
+  });
+  return { map: out, dropped };
+}
+
+function sanitizeItemAliasesByCustomerForRestore(byCust) {
+  const out = {};
+  let dropped = 0;
+  let kept = 0;
+  Object.entries(byCust || {}).forEach(([cid, amap]) => {
+    const next = {};
+    const cust = (state.customers || []).find(c => String(c.id) === String(cid) || c.name === cid);
+    const cname = cust ? cust.name : "";
+    Object.entries(amap || {}).forEach(([ek, master]) => {
+      if (!ek || !master) { dropped += 1; return; }
+      if (!itemsRentalCompatible(ek, master)) { dropped += 1; return; }
+      const attr = itemAttrAliasBlockReason(ek, master);
+      if (attr) { dropped += 1; return; }
+      if (cname) {
+        const check = canSaveItemAlias(ek, master, cname);
+        if (!check.ok) { dropped += 1; return; }
+      }
+      next[ek] = master;
+      kept += 1;
+    });
+    if (Object.keys(next).length) out[cid] = next;
+  });
+  return { map: out, dropped, kept };
+}
+
+function mergeAliasMapsProtectExisting(current, incoming) {
+  const cur = current && typeof current === "object" ? { ...current } : {};
+  let added = 0;
+  let skipped = 0;
+  Object.entries(incoming || {}).forEach(([k, v]) => {
+    if (cur[k] != null && String(cur[k]) !== "") {
+      skipped += 1;
+      return;
+    }
+    cur[k] = v;
+    added += 1;
+  });
+  return { map: cur, added, skipped };
+}
+
+function mergeItemAliasMapsProtectExisting(current, incoming) {
+  const cur = {};
+  Object.entries(current || {}).forEach(([cid, amap]) => {
+    cur[cid] = { ...(amap || {}) };
+  });
+  let added = 0;
+  let skipped = 0;
+  Object.entries(incoming || {}).forEach(([cid, amap]) => {
+    if (!cur[cid]) cur[cid] = {};
+    Object.entries(amap || {}).forEach(([ek, master]) => {
+      if (cur[cid][ek] != null && String(cur[cid][ek]) !== "") {
+        skipped += 1;
+        return;
+      }
+      cur[cid][ek] = master;
+      added += 1;
+    });
+  });
+  return { map: cur, added, skipped };
+}
+
+async function buildLedgerMigrationPack() {
+  if (!window.LedgerTemplateLab) throw new Error("Template Lab が未読込です");
+  const templates = await LedgerTemplateLab.exportAllBundles();
+  const customerAliases = loadExcelCustomerAliases();
+  const itemAliases = loadExcelItemAliases();
+  const globalAliases = loadExcelItemGlobalAliases();
+  const verified = templates.filter(b => b && b.template && b.template.labMeta && b.template.labMeta.readVerifiedAt).length;
+  return {
+    format: MIGRATION_PACK_FORMAT,
+    formatVersion: MIGRATION_PACK_VERSION,
+    exportedAt: new Date().toISOString(),
+    appBuild: APP_BUILD,
+    sharedLayout: {
+      layoutId: LedgerTemplateLab.SHARED_LAYOUT_ID,
+      note: "幾何は各テンプレートの regions/body に保存。共通IDはこの値。"
+    },
+    aliases: {
+      customer: customerAliases,
+      itemByCustomer: itemAliases,
+      itemGlobal: globalAliases
+    },
+    templates,
+    verification: {
+      templatesTotal: templates.length,
+      templatesVerified: verified,
+      note: "読取検証済フラグは各 template.labMeta.readVerifiedAt"
+    }
+  };
+}
+
+/**
+ * PC→タブレット移行用。既定は既存保護（上書きしない）。
+ * @param {object} pack
+ * @param {{ replaceTemplates?: boolean }} [opts]
+ */
+async function restoreLedgerMigrationPack(pack, opts) {
+  if (!pack || pack.format !== MIGRATION_PACK_FORMAT) {
+    throw new Error("未知の移行パック形式です（nexus-ledger-migration-pack）");
+  }
+  if (!window.LedgerTemplateLab) throw new Error("Template Lab が未読込です");
+  const replaceTemplates = !!(opts && opts.replaceTemplates);
+  const tplMode = replaceTemplates ? "replace" : "skip";
+
+  const tplResult = await LedgerTemplateLab.importBundles(pack.templates || [], {
+    mode: tplMode,
+    protectByCustomer: !replaceTemplates
+  });
+
+  const aliasSrc = pack.aliases || {};
+  const custSan = sanitizePlainAliasMapForRestore(aliasSrc.customer || {});
+  const globSan = sanitizeGlobalItemAliasesForRestore(aliasSrc.itemGlobal || {});
+  const itemSan = sanitizeItemAliasesByCustomerForRestore(aliasSrc.itemByCustomer || {});
+
+  const custMerge = mergeAliasMapsProtectExisting(loadExcelCustomerAliases(), custSan.map);
+  const globMerge = mergeAliasMapsProtectExisting(loadExcelItemGlobalAliases(), globSan.map);
+  const itemMerge = mergeItemAliasMapsProtectExisting(loadExcelItemAliases(), itemSan.map);
+
+  saveExcelCustomerAliases(custMerge.map);
+  saveExcelItemGlobalAliases(globMerge.map);
+  saveExcelItemAliases(itemMerge.map);
+
+  await refreshTplLabList();
+
+  return {
+    templates: tplResult,
+    aliases: {
+      customer: { ...custMerge, droppedInvalid: custSan.dropped },
+      itemGlobal: { ...globMerge, droppedInvalid: globSan.dropped },
+      itemByCustomer: { ...itemMerge, droppedInvalid: itemSan.dropped, keptValid: itemSan.kept }
+    },
+    sharedLayoutId: (pack.sharedLayout && pack.sharedLayout.layoutId) || LedgerTemplateLab.SHARED_LAYOUT_ID,
+    verification: pack.verification || null
+  };
+}
+
+function summarizeMigrationRestore(r) {
+  const t = r.templates || {};
+  const a = r.aliases || {};
+  return [
+    `テンプレ: 追加${t.added || 0}／スキップ${(t.skipped_id || 0) + (t.skipped_customer || 0)}／上書き${t.replaced || 0}`,
+    `客先別名: +${a.customer && a.customer.added || 0}（既存保持${a.customer && a.customer.skipped || 0}・不正除外${a.customer && a.customer.droppedInvalid || 0}）`,
+    `品目別名: +${a.itemByCustomer && a.itemByCustomer.added || 0}（既存保持${a.itemByCustomer && a.itemByCustomer.skipped || 0}・不正除外${a.itemByCustomer && a.itemByCustomer.droppedInvalid || 0}）`,
+    `グローバル辞書: +${a.itemGlobal && a.itemGlobal.added || 0}（既存保持${a.itemGlobal && a.itemGlobal.skipped || 0}・不正除外${a.itemGlobal && a.itemGlobal.droppedInvalid || 0}）`
+  ].join("\n");
+}
+
+/** 試験結果の点数訂正・色寸法確認（UIの syncTplTestQtyInputs と同じ規則） */
+function confirmTplLabResultRow(row, opts) {
+  const r = row && typeof row === "object" ? { ...row } : null;
+  if (!r) return null;
+  const o = opts || {};
+  if (o.qty != null) r.qty = String(o.qty).trim();
+  if (o.attrConfirmed != null) r.attrConfirmed = !!o.attrConfirmed;
+  if (r.needsAttrConfirm && !r.attrConfirmed) {
+    r.uncertain = true;
+  } else if (String(r.qty || "").trim() && r.itemCode) {
+    r.uncertain = false;
+  } else if (!r.itemCode) {
+    r.uncertain = true;
+  }
+  return r;
+}
+
+/** 送信ペイロード形のみ（Firestore 非接触）。purims buildItemsFromLedgerPending と同じ items 形 */
+function buildDemoIssuePayloadFromState() {
+  const held = (state.items || []).filter(it => Number(it.outQty) > 0 && (it.sendHold || !String(it.code || "").trim()));
+  const items = (state.items || [])
+    .filter(it => Number(it.outQty) > 0 && !it.sendHold && String(it.code || "").trim())
+    .map(it => ({ code: it.code, name: it.name, qty: Number(it.outQty) }));
+  const payload = {
+    client: state.customer,
+    deliveryDate: state.deliveryDate || todayInput(),
+    lotNo: state.lotNo || "1",
+    items,
+    at: new Date().toISOString(),
+    status: "pending",
+    source: "ledger",
+    demo: true
+  };
+  // purims 取込後の形（biko は空・PC側で補完）
+  const purimsItems = items.map(it => ({ code: it.code || "---", name: it.name || "", qty: Number(it.qty) || 0, biko: "" }));
+  return { payload, heldCount: held.length, purimsItems };
+}
+
+/** 総合試験・検証スクリプト用（本番業務UIからは使わない） */
+window.LedgerE2E = {
+  makeFictionalTplReadResults,
+  applyTplLabResultsToLedgerInput,
+  confirmTplLabResultRow,
+  buildDemoIssuePayloadFromState,
+  buildLedgerMigrationPack,
+  restoreLedgerMigrationPack,
+  issueToSlip,
+  getInputSnapshot: () => ({
+    customer: state.customer,
+    lotNo: state.lotNo,
+    items: (state.items || []).map(it => ({
+      code: it.code,
+      name: it.name,
+      outQty: it.outQty,
+      sendHold: !!it.sendHold
+    }))
+  }),
+  flags: () => ({
+    IS_DEMO,
+    ISSUE_PENDING_COL,
+    BRIDGE_ISSUE_KEY,
+    APP_BUILD,
+    SHARED_MASTER_DOC
+  })
+};
+
+function excelItemNormKey(s) {
+  if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.normItemKey) return LedgerExcelAnalyze.normItemKey(s);
+  return normalizeItemName(s);
+}
+/** 寸法マーカー（× / φ）。点数と混同しないため照合でも別扱い */
+function itemHasSizeMarker(name) {
+  const t = String(name || "").normalize("NFKC");
+  return /[0-9]+(?:\s*[×xX*]\s*[0-9]+)|[φΦ]\s*[0-9]+/.test(t);
+}
+/** 色・寸法で別品目になりやすい系統（表記差の横断一括対象外） */
+function itemIsAttrSensitiveFamily(name) {
+  const t = String(name || "").normalize("NFKC");
+  return /のれん|暖簾|クロス|トーション/.test(t);
+}
+function extractItemSizeToken(name) {
+  const t = String(name || "").normalize("NFKC").replace(/[\s　]+/g, "");
+  const m = t.match(/([0-9]+[×xX*][0-9]+|[φΦ][0-9]+)/);
+  return m ? m[1].replace(/[xX*]/g, "×").toLowerCase() : "";
+}
+function extractItemColorToken(name) {
+  const t = String(name || "").normalize("NFKC").replace(/[\s　]+/g, "");
+  const colors = ["シャンパン", "ベージュ", "グレー", "ネイビー", "ピンク", "エンジ", "ワイン", "ブルー", "ﾌﾞﾙｰ", "ﾍﾞｰｼﾞｭ", "白", "黒", "赤", "青", "緑", "黄", "紺", "縞"];
+  for (const c of colors) {
+    if (t.includes(c)) return c.normalize("NFKC");
+  }
+  return "";
+}
+/**
+ * 色・寸法の食い違い／不足は表記差にしない（類似度だけで紐づけ禁止）。
+ * exact 表記ゆれ（空白差のみ等）は許可。
+ */
+function itemAttrAliasBlockReason(excelName, masterName) {
+  const a = String(excelName || "");
+  const b = String(masterName || "");
+  if (!a || !b) return "入力不足";
+  if (excelItemNormKey(a) === excelItemNormKey(b)) return "";
+  const sa = extractItemSizeToken(a);
+  const sb = extractItemSizeToken(b);
+  if (sa && sb && sa !== sb) return "寸法が異なるため同一品目にできません";
+  if (sa !== sb && (itemIsAttrSensitiveFamily(a) || itemIsAttrSensitiveFamily(b) || sa || sb)) {
+    return "寸法の有無が異なるため確認が必要です（自動紐づけしません）";
+  }
+  const ca = extractItemColorToken(a);
+  const cb = extractItemColorToken(b);
+  if (ca && cb && ca !== cb) return "色が異なるため同一品目にできません";
+  if (itemIsAttrSensitiveFamily(a) || itemIsAttrSensitiveFamily(b)) {
+    if ((ca || cb) && ca !== cb) return "色情報が不足または不一致のため確認が必要です";
+    // のれん大↔のれん 等。空白差は上で exact 扱い済み
+    return "色・寸法系の品目は名称の完全一致以外を自動紐づけしません";
+  }
+  return "";
+}
+function itemNeedsAttrIndividualConfirm(name) {
+  return itemIsAttrSensitiveFamily(name) || itemHasSizeMarker(name);
+}
+/** 客先品目のみから候補（R不一致は除外）。全体マスタのみの品は候補にしない */
+function suggestExcelItemCandidates(excelName, customerName) {
+  const prices = excelTplGetItemsForCustomer(customerName) || [];
+  const scored = prices.map(p => ({
+    name: p.name,
+    code: p.code || "",
+    score: scoreItemNameMatch(excelName, p.name)
+  })).filter(x => x.score >= EXCEL_ITEM_CAND_MIN && itemsRentalCompatible(excelName, x.name))
+    .filter(x => excelItemNormKey(x.name) !== excelItemNormKey(excelName))
+    .filter(x => !itemAttrAliasBlockReason(excelName, x.name))
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "ja"));
+  const top = scored[0] || null;
+  const second = scored[1] || null;
+  const clear = !!(top && top.score >= EXCEL_ITEM_CLEAR_SCORE
+    && (!second || (top.score - second.score) >= EXCEL_ITEM_CLEAR_GAP));
+  return { candidates: scored.slice(0, 8), top, clear };
+}
+function canSaveItemAlias(excelName, masterName, customerName) {
+  if (!excelName || !masterName || !customerName) return { ok: false, reason: "入力不足" };
+  if (!itemsRentalCompatible(excelName, masterName)) {
+    return { ok: false, reason: "R（レンタル）の有無が異なるため紐づけできません" };
+  }
+  const attrReason = itemAttrAliasBlockReason(excelName, masterName);
+  if (attrReason) return { ok: false, reason: attrReason };
+  const prices = excelTplGetItemsForCustomer(customerName) || [];
+  const hit = prices.some(p => excelItemNormKey(p.name) === excelItemNormKey(masterName));
+  if (!hit) return { ok: false, reason: "客先別品目に無いため紐づけできません（全体マスタのみは保留）" };
+  return { ok: true };
+}
+/** 客先照合済み・品目未一致のみ。照合済み品目行は除外 */
+function buildExcelItemReviewQueue(result) {
+  const rows = [];
+  const seen = new Set();
+  const custAliases = loadExcelItemAliases();
+  ((result && result.files) || []).forEach(f => {
+    (f.sheets || []).forEach(sh => {
+      (sh.blocks || []).forEach(b => {
+        if (!b || !b.customerMatched || b.blockKind === "blankSpare") return;
+        if (b.itemsFullyMatchedCustomer) return;
+        const custId = String(b.customerId || "");
+        const custName = b.customerName || "";
+        (b.itemDetails || []).forEach(it => {
+          if (!it || it.customerMatched || it.matched) return;
+          const excelName = String(it.name || "").trim();
+          if (!excelName) return;
+          const key = `${custId}::${excelItemNormKey(excelName)}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          let kind = it.mismatchKind || "not_in_global";
+          if (kind !== "name_diff" && kind !== "not_in_customer_prices" && kind !== "not_in_global"
+            && kind !== "rental_conflict" && kind !== "customer_pending") {
+            kind = "other";
+          }
+          const sug = kind === "name_diff" ? suggestExcelItemCandidates(excelName, custName) : { candidates: [], top: null, clear: false };
+          const existingCustAlias = (custAliases[custId] || {})[excelItemNormKey(excelName)] || "";
+          rows.push({
+            key,
+            customerId: custId,
+            customerName: custName,
+            excelName,
+            excelKey: excelItemNormKey(excelName),
+            kind,
+            rental: !!it.rental,
+            candidates: sug.candidates,
+            top: sug.top,
+            clear: sug.clear,
+            existingCustAlias,
+            suggestedGlobal: it.suggestedGlobal || null
+          });
+        });
+      });
+    });
+  });
+  return rows;
+}
+
+/**
+ * 表記差を Excel品名キーで横断集約。
+ * 照合先が客先間で食い違う／客先エイリアスと矛盾 → 個別確認。
+ */
+function buildExcelItemCrossGroups(result) {
+  const rows = buildExcelItemReviewQueue(result).filter(r => r.kind === "name_diff");
+  const byKey = new Map();
+  rows.forEach(r => {
+    const ek = r.excelKey;
+    if (!byKey.has(ek)) {
+      byKey.set(ek, {
+        excelKey: ek,
+        excelName: r.excelName,
+        rental: r.rental,
+        rows: [],
+        targetVotes: new Map()
+      });
+    }
+    const g = byKey.get(ek);
+    g.rows.push(r);
+    const vote = (r.top && r.top.name) || "";
+    if (vote) g.targetVotes.set(vote, (g.targetVotes.get(vote) || 0) + 1);
+  });
+  const groups = [];
+  byKey.forEach(g => {
+    const targets = [...g.targetVotes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja"));
+    const primary = targets[0] ? targets[0][0] : "";
+    const conflictTargets = targets.length > 1;
+    const aliasConflicts = g.rows.filter(r =>
+      r.existingCustAlias && primary && excelItemNormKey(r.existingCustAlias) !== excelItemNormKey(primary)
+    );
+    const applicable = primary
+      ? g.rows.filter(r => {
+        if (r.existingCustAlias && excelItemNormKey(r.existingCustAlias) !== excelItemNormKey(primary)) return false;
+        return canSaveItemAlias(r.excelName, primary, r.customerName).ok;
+      })
+      : [];
+    const blocked = g.rows.filter(r => !applicable.includes(r));
+    const attrSensitive = itemNeedsAttrIndividualConfirm(g.excelName)
+      || itemNeedsAttrIndividualConfirm(primary)
+      || targets.some(([n]) => itemNeedsAttrIndividualConfirm(n));
+    const mode = (!primary || conflictTargets || aliasConflicts.length || attrSensitive)
+      ? "individual"
+      : (applicable.length ? "cross" : "individual");
+    groups.push({
+      ...g,
+      primary,
+      targets,
+      conflictTargets,
+      aliasConflicts: aliasConflicts.length,
+      attrSensitive,
+      applicable,
+      blocked,
+      mode,
+      applyCount: applicable.length,
+      totalCount: g.rows.length
+    });
+  });
+  groups.sort((a, b) => {
+    if (a.mode !== b.mode) return a.mode === "cross" ? -1 : 1;
+    return b.applyCount - a.applyCount || a.excelName.localeCompare(b.excelName, "ja");
+  });
+  return groups;
+}
+
+function summarizeExcelItemKinds(result) {
+  const rows = buildExcelItemReviewQueue(result);
+  const counts = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+  rows.forEach(r => {
+    if (r.kind === "name_diff") counts.A += 1;
+    else if (r.kind === "not_in_customer_prices") counts.B += 1;
+    else if (r.kind === "not_in_global") counts.C += 1;
+    else if (r.kind === "rental_conflict") counts.D += 1;
+    else counts.E += 1;
+  });
+  return { counts, rows };
+}
+
+function itemMismatchKindLabel(kind) {
+  return ({
+    name_diff: "A 表記差",
+    not_in_customer_prices: "B 客先別未登録",
+    not_in_global: "C 全体未登録",
+    rental_conflict: "D R不一致",
+    other: "E その他",
+    customer_pending: "E 客先未確定"
+  })[kind] || kind || "E その他";
+}
+
+function exportExcelItemHoldCsv(rows, kinds) {
+  const want = new Set(kinds);
+  const list = (rows || []).filter(r => want.has(r.kind));
+  const header = ["区分", "客先ID", "客先名", "Excel品目", "Rレンタル"];
+  const lines = [header.join(",")];
+  list.forEach(r => {
+    const cells = [
+      itemMismatchKindLabel(r.kind),
+      r.customerId,
+      r.customerName,
+      r.excelName,
+      r.rental ? "R" : ""
+    ].map(v => `"${String(v ?? "").replace(/"/g, '""')}"`);
+    lines.push(cells.join(","));
+  });
+  const bom = "\uFEFF";
+  const blob = new Blob([bom + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `item_hold_${kinds.join("_")}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function excelNormKey(s) {
+  if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.normKey) return LedgerExcelAnalyze.normKey(s);
+  return String(s || "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+}
+/** Excel表記 → マスタ候補（スコア順）。曖昧一致は提示のみ */
+function suggestExcelCustomerCandidates(raw, customers) {
+  const list = (customers || []).map(c => c && c.name).filter(Boolean);
+  const scored = list.map(name => ({
+    name,
+    score: scoreCustomerNameMatch(raw, name)
+  })).filter(x => x.score >= EXCEL_ALIAS_SHOW_MIN)
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "ja"));
+  const top = scored[0] || null;
+  const second = scored[1] || null;
+  const clear = !!(top && top.score >= EXCEL_ALIAS_CLEAR_SCORE
+    && (!second || (top.score - second.score) >= EXCEL_ALIAS_CLEAR_GAP));
+  return {
+    candidates: scored.slice(0, 8),
+    top,
+    clear,
+    ambiguous: !!(top && second && (top.score - second.score) < EXCEL_ALIAS_CLEAR_GAP && second.score >= EXCEL_ALIAS_SHOW_MIN)
+  };
+}
+/** 未照合の Excel 客先名だけ（照合済みは除外）。raw ごとに1行 */
+function buildExcelCustomerReviewQueue(result, customers) {
+  const seen = new Set();
+  const rows = [];
+  ((result && result.files) || []).forEach((f, fi) => {
+    (f.sheets || []).forEach((sh, si) => {
+      (sh.blocks || []).forEach((b, bi) => {
+        if (!b || b.blockKind === "blankSpare") return;
+        if (b.customerMatched) return;
+        const raw = String(b.customerNameRaw || "").trim();
+        if (!raw) return;
+        const key = excelNormKey(raw);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const sug = suggestExcelCustomerCandidates(raw, customers);
+        rows.push({
+          key,
+          raw,
+          fi, si, bi,
+          candidates: sug.candidates,
+          top: sug.top,
+          clear: sug.clear,
+          ambiguous: sug.ambiguous,
+          tier: sug.clear ? "bulk" : "review"
+        });
+      });
+    });
+  });
+  rows.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier === "bulk" ? -1 : 1;
+    const as = (a.top && a.top.score) || 0;
+    const bs = (b.top && b.top.score) || 0;
+    return bs - as || a.raw.localeCompare(b.raw, "ja");
+  });
+  return rows;
+}
+function excelCustomerSelectOptions(candidates, preferred, allCustomers) {
+  const seen = new Set();
+  const parts = [];
+  const pref = preferred || "";
+  parts.push(`<option value="">（マスタ客先を選択）</option>`);
+  (candidates || []).forEach(c => {
+    if (!c || !c.name || seen.has(c.name)) return;
+    seen.add(c.name);
+    parts.push(`<option value="${esc(c.name)}"${pref === c.name ? " selected" : ""}>${esc(c.name)}（候補 ${c.score}）</option>`);
+  });
+  const rest = (allCustomers || []).map(c => c && c.name).filter(Boolean)
+    .filter(n => !seen.has(n))
+    .sort((a, b) => a.localeCompare(b, "ja"));
+  if (rest.length) {
+    parts.push(`<option disabled>── すべての客先 ──</option>`);
+    rest.forEach(n => {
+      parts.push(`<option value="${esc(n)}"${pref === n ? " selected" : ""}>${esc(n)}</option>`);
+    });
+  }
+  return parts.join("");
+}
+
+function collectAutoRegistrableBlocks(result) {
+  const byCust = new Map();
+  ((result && result.files) || []).forEach(f => {
+    (f.sheets || []).forEach(sh => {
+      (sh.blocks || []).forEach(b => {
+        if (!b || b.registrationStatus !== "autoRegistrable") return;
+        if (!b.customerId || !b.customerMatched) return;
+        if (!b.itemsFullyMatchedCustomer) return;
+        const id = String(b.customerId);
+        if (byCust.has(id)) return;
+        byCust.set(id, b);
+      });
+    });
+  });
+  return [...byCust.values()];
+}
+
+function excelTplGetItemsForCustomer(nameOrId) {
+  if (!nameOrId) return [];
+  const exact = customerItemRows(nameOrId) || [];
+  if (exact.length) return exact;
+  const nk = excelNormKey(nameOrId);
+  const byNorm = (state.prices || []).filter(p => excelNormKey(p.customer || "") === nk);
+  if (byNorm.length) return byNorm;
+  const cust = (state.customers || []).find(c =>
+    c.id === nameOrId || String(c.id) === String(nameOrId) || excelNormKey(c.name) === nk
+  );
+  if (cust && cust.name) return customerItemRows(cust.name) || [];
+  return [];
+}
+
+function buildTplRowsFromExcelBlock(block) {
+  const itemKey = (name) => (window.LedgerExcelAnalyze && LedgerExcelAnalyze.normItemKey)
+    ? LedgerExcelAnalyze.normItemKey(name)
+    : excelNormKey(name);
+  const prices = excelTplGetItemsForCustomer(block.customerName || block.customerId);
+  const byKey = new Map();
+  prices.forEach(p => {
+    const key = itemKey(p.name);
+    if (key) byKey.set(key, p);
+  });
+  const details = Array.isArray(block.itemDetails) ? block.itemDetails : [];
+  return details.map((it, i) => {
+    const printed = String(it.name || "").trim();
+    const resolved = String(it.resolvedName || printed).trim();
+    if (printed && resolved && !itemsRentalCompatible(printed, resolved)) return null;
+    const key = itemKey(resolved);
+    const p = key ? byKey.get(key) : null;
+    return {
+      index: i,
+      printedName: printed,
+      itemCode: p && p.code != null && p.code !== "" ? String(p.code) : null,
+      itemLabel: (p && p.name) || resolved,
+      enabled: !!printed
+    };
+  }).filter(r => r && r.enabled);
+}
+
+function buildTemplateFromExcelBlock(block) {
+  const Lab = window.LedgerTemplateLab;
+  const draft = Lab.defaultFromPaperForm(PAPER_FORM);
+  const rows = buildTplRowsFromExcelBlock(block);
+  draft.customerId = String(block.customerId);
+  draft.customerLabel = String(block.customerName || "");
+  draft.blankImageId = "";
+  draft.layoutId = Lab.SHARED_LAYOUT_ID;
+  draft.layoutFingerprint = block.layoutFingerprint || null;
+  draft.body.rowCount = Math.max(rows.length, 1);
+  draft.rows = rows;
+  Lab.ensureRows(draft);
+  draft.rows.forEach((r, i) => {
+    if (i < rows.length) {
+      r.printedName = rows[i].printedName;
+      r.itemCode = rows[i].itemCode;
+      r.itemLabel = rows[i].itemLabel;
+      r.enabled = true;
+    } else {
+      r.enabled = false;
+      r.printedName = "";
+      r.itemCode = null;
+      r.itemLabel = "";
+    }
+  });
+  draft.detection = { source: "auto", confidence: 1 };
+  draft.labMeta = {
+    source: "excel-bulk",
+    contentKey: Lab.contentKeyFromParts(draft.customerId, draft.layoutFingerprint, draft.rows),
+    readVerifiedAt: null
+  };
+  draft.notes = "excel-bulk";
+  return draft;
+}
+
+/**
+ * autoRegistrable のみ upsert。
+ * - 新規: 作成
+ * - 同一 contentKey: スキップ（再確認不要）
+ * - 変更あり & 読取検証済: 上書きしない
+ * - 変更あり & 未検証: 品目行など更新（templateId・検証フラグは維持、検証はクリアしないが未検証のまま更新）
+ */
+async function upsertTemplatesFromAutoRegistrable(result) {
+  const Lab = window.LedgerTemplateLab;
+  if (!Lab) throw new Error("テンプレートLabがありません");
+  const blocks = collectAutoRegistrableBlocks(result);
+  const summary = { created: 0, updated: 0, unchanged: 0, protectedSkip: 0, total: blocks.length };
+  for (const block of blocks) {
+    const draft = buildTemplateFromExcelBlock(block);
+    const existing = await Lab.findByCustomerId(draft.customerId);
+    if (!existing) {
+      await Lab.putTemplate(draft);
+      summary.created += 1;
+      continue;
+    }
+    const prevKey = (existing.labMeta && existing.labMeta.contentKey) || "";
+    const nextKey = draft.labMeta.contentKey;
+    if (prevKey && prevKey === nextKey) {
+      summary.unchanged += 1;
+      continue;
+    }
+    const verified = !!(existing.labMeta && existing.labMeta.readVerifiedAt);
+    if (verified) {
+      summary.protectedSkip += 1;
+      continue;
+    }
+    existing.customerLabel = draft.customerLabel;
+    existing.layoutId = existing.layoutId || Lab.SHARED_LAYOUT_ID;
+    existing.layoutFingerprint = draft.layoutFingerprint;
+    existing.body = { ...existing.body, rowCount: draft.body.rowCount };
+    existing.rows = draft.rows;
+    existing.detection = draft.detection;
+    existing.labMeta = {
+      source: "excel-bulk",
+      contentKey: nextKey,
+      readVerifiedAt: null
+    };
+    existing.notes = existing.notes || "excel-bulk";
+    await Lab.putTemplate(existing);
+    summary.updated += 1;
+  }
+  return summary;
 }
 
 function renderTplLabExcel() {
   const ex = state.tplLab.excel || {};
   const r = ex.result;
   const t = r && r.totals;
+  const autoBlocks = r ? collectAutoRegistrableBlocks(r) : [];
+  const autoCount = autoBlocks.length;
   let summary = "";
   if (ex.error) {
     summary = `<div class="tpl-lab-warn">${esc(ex.error)}</div>`;
@@ -6877,23 +7752,28 @@ function renderTplLabExcel() {
     summary = `<p class="sync-note">解析中…（ファイルは端末内のみ。外部には送りません）</p>`;
   } else if (t) {
     summary = `
+      <div style="margin:0 0 14px;padding:14px 16px;border-radius:10px;background:#eef7ff;border:1px solid #c5ddf5">
+        <div style="font-size:15px;font-weight:800;color:#1a5276;margin-bottom:6px">登録可能な客先: ${autoCount} 件</div>
+        <p class="sync-note" style="margin:0 0 10px">客先照合済みかつ品目が客先マスタと完全一致したものだけです。未照合・品目不完全は保留のままです。</p>
+        <button type="button" class="master-add" id="tpl-excel-bulk-register" ${autoCount && !ex.busy ? "" : "disabled"}>登録可能な客先をまとめて登録</button>
+        ${ex.lastBulkSummary ? `<p class="sync-note" style="margin:10px 0 0">前回: 新規 ${ex.lastBulkSummary.created} · 更新 ${ex.lastBulkSummary.updated} · 変更なし ${ex.lastBulkSummary.unchanged} · 検証済のためスキップ ${ex.lastBulkSummary.protectedSkip}</p>` : ""}
+      </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:0 0 12px">
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.fileCount}</div><div class="master-row-meta">ファイル</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.sheetCount}</div><div class="master-row-meta">シート</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blockCount}</div><div class="master-row-meta">検出ブロック</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}</div><div class="master-row-meta">客先名取得成功</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerUnknown || 0}</div><div class="master-row-meta">客先不明</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blankSpareCount || 0}</div><div class="master-row-meta">空白台帳</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.tensuMissingCount || 0}</div><div class="master-row-meta">点数欄未検出</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.autoRegistrableCount || 0}</div><div class="master-row-meta">自動登録可</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}</div><div class="master-row-meta">客先照合</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.autoRegistrableCount || 0}</div><div class="master-row-meta">自動登録可（ブロック）</div></div>
         <div class="master-row" style="padding:10px"><div class="master-row-title">${t.needsReviewCount || 0}</div><div class="master-row-meta">要確認</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerNameFoundButUnmatched || 0}</div><div class="master-row-meta">名前取得済・マスタ不一致</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedCustomer || 0}</div><div class="master-row-meta">客先品目一致</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.itemCellMatchedGlobalOnly || 0}</div><div class="master-row-meta">全体品目のみ一致</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerNameFoundButUnmatched || 0}</div><div class="master-row-meta">名称不一致</div></div>
       </div>
-      ${t.customerFailReasons ? `<p class="sync-note" style="margin:0 0 8px">客先失敗理由: ${esc(Object.entries(t.customerFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
-      ${t.tensuFailReasons ? `<p class="sync-note" style="margin:0 0 10px">点数失敗理由: ${esc(Object.entries(t.tensuFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
-      <p class="sync-note" style="margin:0 0 10px">この画面には照合確認用に実名を表示します。<strong>「匿名レポートをコピー」には実名・ファイル名を含めません</strong>（AI共有用）。テンプレート保存はまだ行いません。</p>`;
+      <details style="margin:0 0 10px">
+        <summary style="cursor:pointer;font-size:12px;color:#5a7a90">詳細・診断（通常は不要）</summary>
+        <div style="margin-top:8px">
+          ${t.customerFailReasons ? `<p class="sync-note" style="margin:0 0 8px">客先失敗理由: ${esc(Object.entries(t.customerFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
+          ${t.tensuFailReasons ? `<p class="sync-note" style="margin:0 0 8px">点数失敗理由: ${esc(Object.entries(t.tensuFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
+          <p class="sync-note" style="margin:0">匿名レポートには実名・ファイル名を含めません。</p>
+        </div>
+      </details>`;
   }
   let layouts = "";
   if (r && r.layouts && r.layouts.length) {
@@ -6906,30 +7786,206 @@ function renderTplLabExcel() {
   }
   let aliasPanel = "";
   if (r && r.files) {
-    const mismatches = [];
-    r.files.forEach((f, fi) => {
-      (f.sheets || []).forEach((sh, si) => {
-        (sh.blocks || []).forEach((b, bi) => {
-          if (b.customerNameRaw && !b.customerMatched && b.blockKind !== "blankSpare") {
-            mismatches.push({ fi, si, bi, raw: b.customerNameRaw });
-          }
-        });
+    const queue = buildExcelCustomerReviewQueue(r, state.customers || []);
+    const bulkRows = queue.filter(x => x.tier === "bulk");
+    const reviewRows = queue.filter(x => x.tier === "review");
+    const aliases = loadExcelCustomerAliases();
+    const aliasEntries = Object.entries(aliases).sort((a, b) => String(a[1]).localeCompare(String(b[1]), "ja"));
+    const rowHtml = (m, i, precheck) => {
+      const preferred = (m.top && m.top.name) || "";
+      const opts = excelCustomerSelectOptions(m.candidates, preferred, state.customers || []);
+      const hint = m.clear
+        ? `有力候補 ${m.top.score}`
+        : (m.ambiguous ? "候補が近い（個別確認）" : (m.top ? `候補あり ${m.top.score}` : "候補なし（手動選択）"));
+      return `<div class="master-row" data-excel-review-row="${i}">
+        <div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+          <label style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <input type="checkbox" data-excel-alias-check="${i}" ${precheck ? "checked" : ""}>
+            <span style="font-size:12px;color:#666">確定</span>
+          </label>
+          <div style="flex:1.1;min-width:140px">
+            <div class="master-row-meta">Excel表記</div>
+            <div class="master-row-title">${esc(m.raw)}</div>
+            <div class="master-row-meta">${esc(hint)}</div>
+          </div>
+          <div style="flex:1.2;min-width:180px">
+            <div class="master-row-meta">マスタ候補</div>
+            <select data-excel-alias-master="${i}" data-excel-alias-raw="${esc(m.raw)}" data-excel-alias-key="${esc(m.key)}" style="width:100%;min-width:160px;padding:6px 8px">${opts}</select>
+          </div>
+        </div>
+      </div>`;
+    };
+    const bulkHtml = bulkRows.length
+      ? `<h4 style="font-size:14px;margin:12px 0 6px">一括確定向け（有力候補あり・${bulkRows.length}件）</h4>
+        <p class="sync-note" style="margin:0 0 8px">有力な1件だけにチェックが付いています。違う場合は候補を変えるかチェックを外してください。<strong>確定するまで記憶しません</strong>。</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px">
+          <button type="button" class="btn" id="tpl-excel-check-bulk">有力候補をすべて選択</button>
+          <button type="button" class="btn" id="tpl-excel-uncheck-all">チェック解除</button>
+          <button type="button" class="master-add" id="tpl-excel-alias-confirm">チェックした紐づけを一括確定</button>
+        </div>
+        <div class="master-list" id="tpl-excel-bulk-list">${bulkRows.map((m, i) => rowHtml(m, `b${i}`, true)).join("")}</div>`
+      : "";
+    const reviewHtml = reviewRows.length
+      ? `<h4 style="font-size:14px;margin:14px 0 6px">個別確認（候補なし／曖昧・${reviewRows.length}件）</h4>
+        <p class="sync-note" style="margin:0 0 8px">候補を選んでチェックし、上の「一括確定」でまとめて記憶できます。曖昧なものは無理に確定しないでください。</p>
+        <div class="master-list" id="tpl-excel-review-list">${reviewRows.map((m, i) => rowHtml(m, `r${i}`, false)).join("")}</div>`
+      : (queue.length === 0
+        ? `<p class="sync-note" style="margin:12px 0 0">客先名の未照合はありません（照合済みは一覧から除外しています）。</p>`
+        : "");
+    const savedHtml = aliasEntries.length
+      ? `<h4 style="font-size:14px;margin:16px 0 6px">記憶済みの客先紐づけ（${aliasEntries.length}件・訂正／解除可）</h4>
+        <p class="sync-note" style="margin:0 0 8px">端末内のみ。マスタ本体は変更しません。解除・変更後は同じExcelで再解析します。</p>
+        <div class="master-list">${aliasEntries.map(([key, master], i) => `
+          <div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+            <div style="flex:1;min-width:120px"><div class="master-row-meta">Excelキー</div><div class="master-row-title" style="font-size:12px;word-break:break-all">${esc(key)}</div></div>
+            <div style="flex:1.2;min-width:160px">
+              <div class="master-row-meta">マスタ客先</div>
+              <select data-excel-alias-edit="${i}" data-excel-alias-edit-key="${esc(key)}" style="width:100%;padding:6px 8px">
+                ${(state.customers || []).map(c => c && c.name).filter(Boolean).sort((a,b)=>a.localeCompare(b,"ja"))
+                  .map(n => `<option value="${esc(n)}"${n === master ? " selected" : ""}>${esc(n)}</option>`).join("")}
+              </select>
+            </div>
+            <button type="button" class="btn" data-excel-alias-apply="${i}">訂正を保存</button>
+            <button type="button" class="btn" data-excel-alias-remove="${i}" data-excel-alias-remove-key="${esc(key)}" style="color:#a33">解除</button>
+          </div></div>`).join("")}</div>`
+      : `<p class="sync-note" style="margin:12px 0 0">記憶済みの客先紐づけはまだありません。</p>`;
+    aliasPanel = `<div style="margin:12px 0;padding:12px;border:1px solid #d7e3ee;border-radius:10px;background:#fbfefe">
+      <h4 style="font-size:15px;margin:0 0 6px">客先名称の確認キュー（端末内のみ）</h4>
+      <p class="sync-note" style="margin:0 0 8px">照合済み客先は除外。Excel表記とマスタ候補を横並びで確認し、チェックした行だけを一括確定します。確定後は同じファイルで再解析します（選び直し不要）。</p>
+      ${bulkHtml}
+      ${reviewHtml}
+      ${!bulkRows.length && reviewRows.length ? `<div style="margin:10px 0 0"><button type="button" class="master-add" id="tpl-excel-alias-confirm">チェックした紐づけを一括確定</button></div>` : ""}
+      ${savedHtml}
+    </div>`;
+  }
+  let itemPanel = "";
+  if (r && r.files) {
+    const summaryKinds = summarizeExcelItemKinds(r);
+    const { counts, rows: allItemRows } = summaryKinds;
+    const crossGroups = buildExcelItemCrossGroups(r);
+    const crossOk = crossGroups.filter(g => g.mode === "cross");
+    const crossIndiv = crossGroups.filter(g => g.mode === "individual");
+    const holdB = allItemRows.filter(x => x.kind === "not_in_customer_prices");
+    const holdC = allItemRows.filter(x => x.kind === "not_in_global");
+    const holdD = allItemRows.filter(x => x.kind === "rental_conflict");
+    const holdE = allItemRows.filter(x => x.kind === "other" || x.kind === "customer_pending");
+    const itemAliasMap = loadExcelItemAliases();
+    const globalMap = loadExcelItemGlobalAliases();
+    const savedItemRows = [];
+    Object.entries(itemAliasMap).forEach(([cid, amap]) => {
+      Object.entries(amap || {}).forEach(([ek, master]) => {
+        savedItemRows.push({ customerId: cid, excelKey: ek, master });
       });
     });
-    if (mismatches.length) {
-      const opts = (state.customers || []).map(c =>
-        `<option value="${esc(c.name)}">${esc(c.name)}</option>`
-      ).join("");
-      aliasPanel = `<h4 style="font-size:14px;margin:12px 0 6px">客先名称差の確認（端末内のみ・マスタは改変しません）</h4>
-        <p class="sync-note" style="margin:0 0 8px">Excel表記とマスタを紐づけると、次回の解析から再利用します（localStorage）。正規化を増やさず、人が一度確認する方式です。</p>
-        <div class="master-list">${mismatches.map((m, i) => `
+    const globalEntries = Object.entries(globalMap).sort((a, b) => a[0].localeCompare(b[0], "ja"));
+    const countBar = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:0 0 12px">
+        <div class="master-row" style="padding:10px;background:#fff8e8"><div class="master-row-title">${counts.A}</div><div class="master-row-meta">A 表記差</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.B}</div><div class="master-row-meta">B 客先未登録</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.C}</div><div class="master-row-meta">C 全体未登録</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.D}</div><div class="master-row-meta">D R不一致</div></div>
+        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.E}</div><div class="master-row-meta">E その他</div></div>
+      </div>
+      <p class="sync-note" style="margin:0 0 10px">Aはアプリで横断確認（色・寸法・のれん／クロス／トーションは横断一括の対象外・個別確認）。B・Cは先方確認用（CSV可）。マスタは変更しません。特殊品目は手入力で点数を入れ、必要な寸法は伝票側備考または後続の補完で対応します。</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px">
+        <button type="button" class="btn" id="tpl-excel-item-csv-b" ${holdB.length ? "" : "disabled"}>BをCSV出力</button>
+        <button type="button" class="btn" id="tpl-excel-item-csv-c" ${holdC.length ? "" : "disabled"}>CをCSV出力</button>
+        <button type="button" class="btn" id="tpl-excel-item-csv-bc" ${(holdB.length || holdC.length) ? "" : "disabled"}>B+CをCSV出力</button>
+      </div>`;
+    const crossHtml = crossOk.length
+      ? `<h4 style="font-size:14px;margin:12px 0 6px">A 表記差・横断一括（${crossOk.length}グループ）</h4>
+        <p class="sync-note" style="margin:0 0 8px">同じExcel品目名をまとめました。チェックして確定すると、グローバル辞書＋適用可能な客先エイリアスに記憶します（矛盾・未所持客先はスキップ）。</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px">
+          <button type="button" class="btn" id="tpl-excel-item-cross-check">横断候補をすべて選択</button>
+          <button type="button" class="btn" id="tpl-excel-item-cross-uncheck">チェック解除</button>
+          <button type="button" class="master-add" id="tpl-excel-item-cross-confirm">チェックした横断表記差を一括確定</button>
+        </div>
+        <div class="master-list" id="tpl-excel-item-cross">${crossOk.map((g, i) => {
+          const detailId = `item-cross-detail-${i}`;
+          const opts = [[g.primary, 0]].concat(g.targets.filter(([n]) => n !== g.primary))
+            .filter(([n]) => n)
+            .map(([n, v]) => `<option value="${esc(n)}"${n === g.primary ? " selected" : ""}>${esc(n)}${v ? `（${v}客先）` : ""}</option>`)
+            .join("");
+          return `<div class="master-row">
+            <div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+              <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-excel-item-cross-check="${i}" checked><span style="font-size:12px">確定</span></label>
+              <div style="flex:1;min-width:140px">
+                <div class="master-row-meta">Excel品目${g.rental ? " · R" : ""}</div>
+                <div class="master-row-title">${esc(g.excelName)}</div>
+                <div class="master-row-meta">適用可 ${g.applyCount} / 出現 ${g.totalCount} 客先</div>
+              </div>
+              <div style="flex:1;min-width:160px">
+                <div class="master-row-meta">照合先（マスタ品目）</div>
+                <select data-excel-item-cross-master="${i}" data-excel-item-cross-ek="${esc(g.excelKey)}" data-excel-item-cross-raw="${esc(g.excelName)}" style="width:100%;padding:6px 8px">${opts}</select>
+              </div>
+              <button type="button" class="btn" data-excel-item-cross-toggle="${detailId}">客先詳細</button>
+            </div>
+            <div id="${detailId}" style="display:none;width:100%;margin-top:8px;font-size:12px;color:#555;line-height:1.5">
+              適用: ${g.applicable.map(x => esc(x.customerName)).join("、") || "—"}<br>
+              スキップ: ${g.blocked.map(x => esc(x.customerName)).join("、") || "—"}
+            </div>
+          </div>`;
+        }).join("")}</div>`
+      : "";
+    const indivHtml = crossIndiv.length
+      ? `<h4 style="font-size:14px;margin:14px 0 6px">A 表記差・個別確認（照合先が分かれる／色寸法など・${crossIndiv.length}グループ）</h4>
+        <p class="sync-note" style="margin:0 0 8px">客先で照合先が違う・エイリアス矛盾・色／寸法系（のれん・クロス・トーション等）のため横断確定しません。通常品目の登録・スキャン準備はそのまま進められます。</p>
+        <div class="master-list">${crossIndiv.map(g => `
+          <div class="master-row"><div class="master-row-body">
+            <div class="master-row-title">${esc(g.excelName)}</div>
+            <div class="master-row-meta">出現 ${g.totalCount} 客先 · 候補 ${g.targets.map(([n, v]) => `${n}×${v}`).map(esc).join(" / ") || "なし"}
+              ${g.conflictTargets ? " · 照合先が複数" : ""}${g.aliasConflicts ? " · 既存エイリアス矛盾" : ""}${g.attrSensitive ? " · 色・寸法系（個別）" : ""}</div>
+            <div class="master-row-meta" style="margin-top:4px">${g.rows.map(x => esc(x.customerName)).join("、")}</div>
+          </div></div>`).join("")}</div>`
+      : "";
+    const holdBlock = (title, list, note) => list.length
+      ? `<h4 style="font-size:14px;margin:14px 0 6px">${title}（${list.length}）</h4>
+        <p class="sync-note" style="margin:0 0 8px">${note}</p>
+        <div class="master-list">${list.slice(0, 40).map(m => `
+          <div class="master-row"><div class="master-row-body">
+            <div class="master-row-title">${esc(m.customerName)} ／ ${esc(m.excelName)}${m.rental ? "（R）" : ""}</div>
+          </div></div>`).join("")}${list.length > 40 ? `<div class="sync-note">ほか ${list.length - 40} 件（CSVで全件）</div>` : ""}</div>`
+      : "";
+    const savedItemHtml = savedItemRows.length
+      ? `<h4 style="font-size:14px;margin:16px 0 6px">客先単位エイリアス（${savedItemRows.length}・優先）</h4>
+        <div class="master-list">${savedItemRows.slice(0, 30).map((s, i) => {
+          const cust = (state.customers || []).find(c => String(c.id) === String(s.customerId) || c.name === s.customerId);
+          const cname = cust ? cust.name : s.customerId;
+          const opts = (excelTplGetItemsForCustomer(cname) || []).map(p =>
+            `<option value="${esc(p.name)}"${p.name === s.master ? " selected" : ""}>${esc(p.name)}</option>`
+          ).join("");
+          return `<div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+            <div style="flex:1;min-width:100px"><div class="master-row-meta">${esc(cname)}</div><div class="master-row-title" style="font-size:12px">${esc(s.excelKey)}</div></div>
+            <select data-excel-item-edit="${i}" data-excel-item-edit-cid="${esc(s.customerId)}" data-excel-item-edit-ek="${esc(s.excelKey)}" data-excel-item-edit-cname="${esc(cname)}" style="flex:1;min-width:140px;padding:6px 8px">${opts}</select>
+            <button type="button" class="btn" data-excel-item-apply="${i}">訂正</button>
+            <button type="button" class="btn" data-excel-item-remove="${i}" data-excel-item-remove-cid="${esc(s.customerId)}" data-excel-item-remove-ek="${esc(s.excelKey)}" style="color:#a33">解除</button>
+          </div></div>`;
+        }).join("")}${savedItemRows.length > 30 ? `<div class="sync-note">ほか ${savedItemRows.length - 30} 件</div>` : ""}</div>`
+      : "";
+    const globalHtml = globalEntries.length
+      ? `<h4 style="font-size:14px;margin:16px 0 6px">グローバル名称差辞書（${globalEntries.length}・条件付き再利用）</h4>
+        <p class="sync-note" style="margin:0 0 8px">無条件適用しません。客先品目に存在しRが一致するときだけ使います。客先エイリアスが優先です。</p>
+        <div class="master-list">${globalEntries.map(([ek, master], i) => `
           <div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-            <div style="flex:1;min-width:140px"><div class="master-row-title">${esc(m.raw)}</div>
-              <div class="master-row-meta">ブロック #${m.bi + 1}</div></div>
-            <select data-excel-alias-master="${i}" style="min-width:160px"><option value="">（マスタ客先を選択）</option>${opts}</select>
-            <button type="button" class="btn" data-excel-alias-save="${i}" data-excel-alias-raw="${esc(m.raw)}">この紐づけを記憶</button>
-          </div></div>`).join("")}</div>`;
-    }
+            <div style="flex:1;min-width:120px"><div class="master-row-meta">Excelキー</div><div class="master-row-title" style="font-size:12px">${esc(ek)}</div></div>
+            <input data-excel-item-global-master="${i}" data-excel-item-global-ek="${esc(ek)}" value="${esc(master)}" style="flex:1;min-width:140px;padding:6px 8px">
+            <button type="button" class="btn" data-excel-item-global-apply="${i}">訂正</button>
+            <button type="button" class="btn" data-excel-item-global-remove="${i}" data-excel-item-global-remove-ek="${esc(ek)}" style="color:#a33">解除</button>
+          </div></div>`).join("")}</div>`
+      : `<p class="sync-note" style="margin:12px 0 0">グローバル名称差辞書はまだありません。</p>`;
+    itemPanel = `<div style="margin:12px 0;padding:12px;border:1px solid #d7e3ee;border-radius:10px;background:#fffdf8">
+      <h4 style="font-size:15px;margin:0 0 6px">品目の切り分け・確認（端末内のみ）</h4>
+      ${countBar}
+      ${crossHtml}${indivHtml}
+      ${holdBlock("B 客先別マスタ未登録（先方確認）", holdB, "全体にはあるが、その客先の品目に無い行です。エイリアスでは解決しません。")}
+      ${holdBlock("C 全体マスタ未登録（先方確認）", holdC, "マスタに存在しない印字です。")}
+      ${holdBlock("D R不一致", holdD, "Rあり/なしの衝突です。紐づけ禁止。")}
+      ${holdBlock("E その他", holdE, "判断不能・客先未確定など。")}
+      ${savedItemHtml}${globalHtml}
+      ${!allItemRows.length ? `<p class="sync-note" style="margin:8px 0 0">品目の要確認はありません。</p>` : ""}
+    </div>`;
+    state.tplLab.excel._itemHoldRows = allItemRows;
+    state.tplLab.excel._itemCrossGroups = crossOk;
   }
   let detail = "";
   if (r && r.files) {
@@ -6982,11 +8038,13 @@ function renderTplLabExcel() {
       </label>
       <button type="button" class="btn" id="tpl-excel-copy-anon" ${r ? "" : "disabled"}>匿名レポートをコピー</button>
       <button type="button" class="btn" id="tpl-excel-copy-diag" ${r ? "" : "disabled"}>匿名診断をコピー</button>
+      <button type="button" class="btn" id="tpl-excel-reanalyze" ${(ex.files && ex.files.length && !ex.busy) ? "" : "disabled"}>同じExcelを再解析</button>
     </div>
-    <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。</p>
+    <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。${ex.files && ex.files.length ? `　保持中: ${ex.files.length}ファイル（再解析可）` : ""}</p>
     ${summary}
     ${layouts}
     ${aliasPanel}
+    ${itemPanel}
     ${detail || (r ? "" : `<div class="empty" style="padding:24px">xlsx を選択すると、シート数・客先ブロック・書式タイプ・マスタ照合を表示します</div>`)}`;
 }
 
@@ -7057,19 +8115,27 @@ function renderTplLabTest() {
   ).join("");
   const results = state.tplLab.testResults;
   const resHtml = results
-    ? results.map(r => `
+    ? results.map((r, i) => `
       <div class="tpl-lab-result">
         ${r.thumb ? `<img src="${r.thumb}" alt="tensu">` : `<div></div>`}
-        <div><div style="font-weight:700">${esc(r.itemLabel || r.printedName || "(品目)")}</div>
-          <div style="font-size:11px;color:#888">${esc(r.itemCode || "")} · raw: ${esc(r.raw || "")}</div></div>
-        <div style="font-size:22px;font-weight:800;text-align:right">${r.qty !== "" ? esc(String(r.qty)) : "—"}</div>
+        <div><div style="font-weight:700">${esc(r.itemLabel || r.printedName || "(品目)")}${r.needsAttrConfirm && !r.attrConfirmed ? ' <span style="color:#a33;font-size:11px">色・寸法確認</span>' : ""}${r.uncertain && !r.needsAttrConfirm ? ' <span style="color:#a33;font-size:11px">未確定</span>' : ""}</div>
+          <div style="font-size:11px;color:#888">${esc(r.itemCode || "（コードなし）")} · ${esc(r.raw || "")}${r.fiction ? " · 架空" : ""}</div>
+          ${r.needsAttrConfirm ? `<label style="font-size:11px;display:flex;gap:4px;align-items:center;margin-top:4px"><input type="checkbox" data-tpl-test-attr-ok="${i}" ${r.attrConfirmed ? "checked" : ""}>色・寸法・コードを確認した（送信可）</label>` : ""}
+        </div>
+        <div style="text-align:right">
+          <input type="text" inputmode="numeric" data-tpl-test-qty="${i}" value="${esc(String(r.qty ?? ""))}" placeholder="—" style="width:64px;font-size:20px;font-weight:800;text-align:right;padding:4px 6px">
+        </div>
         <div style="font-size:11px;color:#888">行 ${r.index + 1}</div>
       </div>`).join("")
     : `<div class="empty" style="padding:16px">まだ結果がありません</div>`;
+  const demoHint = IS_DEMO
+    ? `<p class="sync-note" style="margin:0 0 10px;background:#e8f5e9;padding:8px;border-radius:8px">隔離デモ中（?demo=1）。送信先は <code>${esc(ISSUE_PENDING_COL)}</code>。伝票側も <code>?demo=1</code> で開いて取込してください。</p>`
+    : `<p class="sync-note" style="margin:0 0 10px;background:#fff3e0;padding:8px;border-radius:8px">総合試験は URL に <code>?demo=1</code> を付けてください（本番キューへ書きません）。</p>`;
   return `
     <div class="master-toolbar-actions" style="margin-bottom:10px">
       <button type="button" class="btn" id="tpl-back-list">← 一覧</button>
     </div>
+    ${demoHint}
     <div class="tpl-lab-warn">異なる客先の台帳にテンプレを当てると点数が別品目に載ります。下の確認にチェックしてから実行してください。</div>
     <label class="lbl">テンプレート</label>
     <select id="tpl-test-select">${opts}</select>
@@ -7077,13 +8143,17 @@ function renderTplLabTest() {
       <input type="checkbox" id="tpl-test-confirm" ${state.tplLab.testConfirmMatch ? "checked" : ""} style="margin-top:3px">
       <span>選択したテンプレートの客先と、取り込む記入済み台帳の客先が一致していることを確認しました</span>
     </label>
-    <label class="lbl">記入済み画像（試験）</label>
+    <label class="lbl">記入済み画像（ScanSnap後はここ。届くまでは架空結果で可）</label>
     <input type="file" id="tpl-test-file" accept="image/*" ${state.tplLab.testBusy ? "disabled" : ""}>
-    <div style="margin:12px 0">
-      <button type="button" class="master-add" id="tpl-test-run" ${state.tplLab.testBusy ? "disabled" : ""}>${state.tplLab.testBusy ? "読取中…" : "試験読み取り開始（保存しません）"}</button>
+    <div style="margin:12px 0;display:flex;flex-wrap:wrap;gap:8px">
+      <button type="button" class="btn" id="tpl-test-fiction" ${state.tplLab.testBusy ? "disabled" : ""}>架空の読み取り結果を入れる</button>
+      <button type="button" class="master-add" id="tpl-test-run" ${state.tplLab.testBusy ? "disabled" : ""}>${state.tplLab.testBusy ? "読取中…" : "試験読み取り開始（画像OCR）"}</button>
+      <button type="button" class="btn" id="tpl-test-apply-input" ${results && state.tplLab.selectedTemplateId ? "" : "disabled"}>訂正を確定→数量反映→入力へ</button>
+      <button type="button" class="btn" id="tpl-test-mark-verified" ${results && state.tplLab.selectedTemplateId ? "" : "disabled"}>読取検証済みにする</button>
     </div>
+    <p class="sync-note" style="margin:0 0 10px">架空結果とOCR結果は同じ形です。点数は下で手訂正できます。色・寸法系／コードなしは未確定のまま送信しません（のれん備考はPC側で補完）。</p>
     ${state.tplLab.testFileUrl ? `<img src="${esc(state.tplLab.testFileUrl)}" alt="test" style="max-width:100%;max-height:240px;border:1px solid #c5d6e4;border-radius:8px;margin-bottom:12px">` : ""}
-    <h4 style="margin:8px 0;font-size:14px">認識結果（品目はテンプレ紐づけ / 点数のみOCR）</h4>
+    <h4 style="margin:8px 0;font-size:14px">認識結果（確認・訂正）</h4>
     ${resHtml}`;
 }
 
@@ -7184,61 +8254,234 @@ async function bindTplLabEvents() {
   const excelOpen = document.getElementById("tpl-excel-open");
   if (excelOpen) excelOpen.onclick = () => {
     state.tplLab.view = "excel";
-    state.tplLab.excel = state.tplLab.excel || { busy: false, result: null, lastAnonText: "", error: "" };
+    state.tplLab.excel = state.tplLab.excel || {
+      busy: false, result: null, lastAnonText: "", lastDiagText: "", error: "", files: null
+    };
     render();
   };
+
+  async function runTplLabExcelAnalyze(fileList, opts) {
+    const list = fileList ? [...fileList] : [];
+    if (!list.length) {
+      toast("先にExcelを選んでください", "error");
+      return null;
+    }
+    if (!window.LedgerExcelAnalyze) {
+      toast("Excel解析部品の読込に失敗しました", "error");
+      return null;
+    }
+    const quiet = !!(opts && opts.quiet);
+    state.tplLab.excel = state.tplLab.excel || {};
+    state.tplLab.excel.busy = true;
+    state.tplLab.excel.error = "";
+    if (!(opts && opts.keepResultWhileBusy)) state.tplLab.excel.result = null;
+    render();
+    try {
+      const customerAliases = loadExcelCustomerAliases();
+      const itemAliases = loadExcelItemAliases();
+      const globalItemAliases = loadExcelItemGlobalAliases();
+      const result = await LedgerExcelAnalyze.analyzeFiles(list, {
+        customers: state.customers || [],
+        customerAliases,
+        itemAliases,
+        globalItemAliases,
+        getItemsForCustomer: (nameOrId) => excelTplGetItemsForCustomer(nameOrId)
+      });
+      state.tplLab.excel.files = list;
+      state.tplLab.excel.result = result;
+      state.tplLab.excel.lastAnonText = LedgerExcelAnalyze.buildAnonymousReport(result);
+      state.tplLab.excel.lastDiagText = LedgerExcelAnalyze.buildAnonymousDiagnosticReport
+        ? LedgerExcelAnalyze.buildAnonymousDiagnosticReport(result)
+        : "";
+      if (!quiet) {
+        toast(`解析完了: ブロック ${result.totals.blockCount} / 客先照合 ${result.totals.customerMatched} / 自動登録可 ${result.totals.autoRegistrableCount || 0} / 要確認 ${result.totals.needsReviewCount || 0}`);
+      }
+      return result;
+    } catch (e) {
+      state.tplLab.excel.error = e.message || String(e);
+      toast(state.tplLab.excel.error, "error");
+      return null;
+    } finally {
+      state.tplLab.excel.busy = false;
+      render();
+    }
+  }
 
   const excelFiles = document.getElementById("tpl-excel-files");
   if (excelFiles) excelFiles.onchange = async () => {
     const list = excelFiles.files ? [...excelFiles.files] : [];
     excelFiles.value = "";
     if (!list.length) return;
-    if (!window.LedgerExcelAnalyze) {
-      toast("Excel解析部品の読込に失敗しました", "error");
-      return;
-    }
-    state.tplLab.excel.busy = true;
-    state.tplLab.excel.error = "";
-    state.tplLab.excel.result = null;
-    render();
-    try {
-      let customerAliases = {};
-      try { customerAliases = JSON.parse(localStorage.getItem("lg_excel_customer_aliases_v1") || "{}"); } catch { customerAliases = {}; }
-      const result = await LedgerExcelAnalyze.analyzeFiles(list, {
-        customers: state.customers || [],
-        customerAliases,
-        getItemsForCustomer: (nameOrId) => {
-          if (!nameOrId) return [];
-          // 手入力 loadCustomerItems と同じ: prices.customer === 客先名
-          const exact = customerItemRows(nameOrId) || [];
-          if (exact.length) return exact;
-          const nk = LedgerExcelAnalyze.normKey
-            ? LedgerExcelAnalyze.normKey(nameOrId)
-            : String(nameOrId).toLowerCase();
-          const byNorm = (state.prices || []).filter(p =>
-            LedgerExcelAnalyze.normKey(p.customer || "") === nk
-          );
-          if (byNorm.length) return byNorm;
-          const cust = (state.customers || []).find(c =>
-            c.id === nameOrId || String(c.id) === String(nameOrId) ||
-            (LedgerExcelAnalyze.normKey && LedgerExcelAnalyze.normKey(c.name) === nk)
-          );
-          if (cust && cust.name) return customerItemRows(cust.name) || [];
-          return [];
-        }
+    await runTplLabExcelAnalyze(list);
+  };
+  const excelReanalyze = document.getElementById("tpl-excel-reanalyze");
+  if (excelReanalyze) excelReanalyze.onclick = async () => {
+    const files = state.tplLab.excel && state.tplLab.excel.files;
+    if (!files || !files.length) return toast("先にExcelを選んでください", "error");
+    await runTplLabExcelAnalyze(files);
+  };
+  const holdRows = () => (state.tplLab.excel && state.tplLab.excel._itemHoldRows) || [];
+  const csvB = document.getElementById("tpl-excel-item-csv-b");
+  if (csvB) csvB.onclick = () => {
+    exportExcelItemHoldCsv(holdRows(), ["not_in_customer_prices"]);
+    toast("B（客先未登録）CSVを出力しました");
+  };
+  const csvC = document.getElementById("tpl-excel-item-csv-c");
+  if (csvC) csvC.onclick = () => {
+    exportExcelItemHoldCsv(holdRows(), ["not_in_global"]);
+    toast("C（全体未登録）CSVを出力しました");
+  };
+  const csvBc = document.getElementById("tpl-excel-item-csv-bc");
+  if (csvBc) csvBc.onclick = () => {
+    exportExcelItemHoldCsv(holdRows(), ["not_in_customer_prices", "not_in_global"]);
+    toast("B+C CSVを出力しました");
+  };
+  document.querySelectorAll("[data-excel-item-cross-toggle]").forEach(btn => {
+    btn.onclick = () => {
+      const el = document.getElementById(btn.getAttribute("data-excel-item-cross-toggle"));
+      if (el) el.style.display = el.style.display === "none" ? "block" : "none";
+    };
+  });
+  const crossCheck = document.getElementById("tpl-excel-item-cross-check");
+  if (crossCheck) crossCheck.onclick = () => {
+    document.querySelectorAll("[data-excel-item-cross-check]").forEach(cb => { cb.checked = true; });
+  };
+  const crossUncheck = document.getElementById("tpl-excel-item-cross-uncheck");
+  if (crossUncheck) crossUncheck.onclick = () => {
+    document.querySelectorAll("[data-excel-item-cross-check]").forEach(cb => { cb.checked = false; });
+  };
+  const crossConfirm = document.getElementById("tpl-excel-item-cross-confirm");
+  if (crossConfirm) crossConfirm.onclick = async () => {
+    const groups = (state.tplLab.excel && state.tplLab.excel._itemCrossGroups) || [];
+    const custMap = loadExcelItemAliases();
+    const globalMap = loadExcelItemGlobalAliases();
+    let groupsN = 0;
+    let applyN = 0;
+    let err = "";
+    document.querySelectorAll("[data-excel-item-cross-check]").forEach(cb => {
+      if (!cb.checked || err) return;
+      const i = Number(cb.getAttribute("data-excel-item-cross-check"));
+      const sel = document.querySelector(`select[data-excel-item-cross-master="${i}"]`);
+      const g = groups[i];
+      if (!sel || !g) return;
+      const master = sel.value;
+      const ek = sel.getAttribute("data-excel-item-cross-ek") || g.excelKey;
+      const raw = sel.getAttribute("data-excel-item-cross-raw") || g.excelName;
+      if (!master || !ek) return;
+      if (!itemsRentalCompatible(raw, master)) {
+        err = `「${raw}」と「${master}」はRの有無が異なります`;
+        return;
+      }
+      // グローバル辞書へ（条件付き再利用用）
+      globalMap[ek] = master;
+      groupsN += 1;
+      g.applicable.forEach(row => {
+        const check = canSaveItemAlias(row.excelName, master, row.customerName);
+        if (!check.ok) return;
+        if (row.existingCustAlias && excelItemNormKey(row.existingCustAlias) !== excelItemNormKey(master)) return;
+        if (!custMap[row.customerId]) custMap[row.customerId] = {};
+        custMap[row.customerId][excelItemNormKey(row.excelName)] = master;
+        applyN += 1;
       });
-      state.tplLab.excel.result = result;
-      state.tplLab.excel.lastAnonText = LedgerExcelAnalyze.buildAnonymousReport(result);
-      state.tplLab.excel.lastDiagText = LedgerExcelAnalyze.buildAnonymousDiagnosticReport
-        ? LedgerExcelAnalyze.buildAnonymousDiagnosticReport(result)
-        : "";
-      toast(`解析完了: ブロック ${result.totals.blockCount} / 自動登録可 ${result.totals.autoRegistrableCount || 0} / 要確認 ${result.totals.needsReviewCount || 0}`);
-    } catch (e) {
-      state.tplLab.excel.error = e.message || String(e);
-      toast(state.tplLab.excel.error, "error");
-    } finally {
-      state.tplLab.excel.busy = false;
+    });
+    if (err) return toast(err, "error");
+    if (!groupsN) return toast("チェックされた横断表記差がありません", "error");
+    saveExcelItemGlobalAliases(globalMap);
+    saveExcelItemAliases(custMap);
+    toast(`横断確定: ${groupsN}グループ / 客先適用 ${applyN}件（マスタ未変更）`);
+    const files = state.tplLab.excel && state.tplLab.excel.files;
+    if (files && files.length) await runTplLabExcelAnalyze(files);
+  };
+  document.querySelectorAll("[data-excel-item-global-apply]").forEach(btn => {
+    btn.onclick = () => {
+      const i = btn.getAttribute("data-excel-item-global-apply");
+      const inp = document.querySelector(`input[data-excel-item-global-master="${i}"]`);
+      if (!inp) return;
+      const ek = inp.getAttribute("data-excel-item-global-ek") || "";
+      const master = String(inp.value || "").trim();
+      if (!ek || !master) return toast("品目名を入力してください", "error");
+      if (!itemsRentalCompatible(ek, master) && itemRentalFlag(ek) !== itemRentalFlag(master)) {
+        return toast("R（レンタル）の有無が異なるため訂正できません", "error");
+      }
+      const map = loadExcelItemGlobalAliases();
+      map[ek] = master;
+      saveExcelItemGlobalAliases(map);
+      toast("グローバル辞書を訂正しました");
       render();
+    };
+  });
+  document.querySelectorAll("[data-excel-item-global-remove]").forEach(btn => {
+    btn.onclick = async () => {
+      const ek = btn.getAttribute("data-excel-item-global-remove-ek") || "";
+      if (!ek) return;
+      if (!confirm("このグローバル名称差を解除しますか？")) return;
+      const map = loadExcelItemGlobalAliases();
+      delete map[ek];
+      saveExcelItemGlobalAliases(map);
+      toast("グローバル辞書から解除しました");
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files);
+      else render();
+    };
+  });
+  document.querySelectorAll("[data-excel-item-apply]").forEach(btn => {
+    btn.onclick = async () => {
+      const i = btn.getAttribute("data-excel-item-apply");
+      const sel = document.querySelector(`select[data-excel-item-edit="${i}"]`);
+      if (!sel) return;
+      const cid = sel.getAttribute("data-excel-item-edit-cid") || "";
+      const ek = sel.getAttribute("data-excel-item-edit-ek") || "";
+      const cname = sel.getAttribute("data-excel-item-edit-cname") || "";
+      const master = sel.value;
+      const check = canSaveItemAlias(ek, master, cname);
+      if (!check.ok) return toast(check.reason, "error");
+      const map = loadExcelItemAliases();
+      if (!map[cid]) map[cid] = {};
+      map[cid][ek] = master;
+      saveExcelItemAliases(map);
+      toast("品目紐づけを訂正しました");
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files);
+    };
+  });
+  document.querySelectorAll("[data-excel-item-remove]").forEach(btn => {
+    btn.onclick = async () => {
+      const cid = btn.getAttribute("data-excel-item-remove-cid") || "";
+      const ek = btn.getAttribute("data-excel-item-remove-ek") || "";
+      if (!cid || !ek) return;
+      if (!confirm("この品目紐づけを解除しますか？")) return;
+      const map = loadExcelItemAliases();
+      if (map[cid]) {
+        delete map[cid][ek];
+        if (!Object.keys(map[cid]).length) delete map[cid];
+      }
+      saveExcelItemAliases(map);
+      toast("品目紐づけを解除しました");
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files);
+      else render();
+    };
+  });
+
+  const excelBulkReg = document.getElementById("tpl-excel-bulk-register");
+  if (excelBulkReg) excelBulkReg.onclick = async () => {
+    const result = state.tplLab.excel && state.tplLab.excel.result;
+    if (!result) return toast("先にExcelを解析してください", "error");
+    const n = collectAutoRegistrableBlocks(result).length;
+    if (!n) return toast("登録可能な客先がありません", "error");
+    if (!confirm(`登録可能な客先 ${n} 件をテンプレートに登録しますか？\n（マスタ・履歴・本番数量は変更しません）`)) return;
+    excelBulkReg.disabled = true;
+    try {
+      const summary = await upsertTemplatesFromAutoRegistrable(result);
+      state.tplLab.excel.lastBulkSummary = summary;
+      state.tplLab.list = await LedgerTemplateLab.listTemplates();
+      toast(`登録完了: 新規${summary.created} / 更新${summary.updated} / 変更なし${summary.unchanged}`
+        + (summary.protectedSkip ? ` / 検証済スキップ${summary.protectedSkip}` : ""));
+      render();
+    } catch (e) {
+      toast(e.message || "一括登録に失敗しました", "error");
+    } finally {
+      excelBulkReg.disabled = false;
     }
   };
 
@@ -7278,19 +8521,65 @@ async function bindTplLabEvents() {
     }
   };
 
-  document.querySelectorAll("[data-excel-alias-save]").forEach(btn => {
-    btn.onclick = () => {
-      const i = btn.getAttribute("data-excel-alias-save");
-      const raw = btn.getAttribute("data-excel-alias-raw") || "";
-      const sel = document.querySelector(`select[data-excel-alias-master="${i}"]`);
-      const master = sel && sel.value;
-      if (!raw || !master) return toast("マスタ客先を選んでください", "error");
-      const key = LedgerExcelAnalyze.normKey ? LedgerExcelAnalyze.normKey(raw) : raw;
-      let map = {};
-      try { map = JSON.parse(localStorage.getItem("lg_excel_customer_aliases_v1") || "{}"); } catch { map = {}; }
+  const excelCheckBulk = document.getElementById("tpl-excel-check-bulk");
+  if (excelCheckBulk) excelCheckBulk.onclick = () => {
+    document.querySelectorAll("#tpl-excel-bulk-list [data-excel-alias-check]").forEach(cb => { cb.checked = true; });
+  };
+  const excelUncheckAll = document.getElementById("tpl-excel-uncheck-all");
+  if (excelUncheckAll) excelUncheckAll.onclick = () => {
+    document.querySelectorAll("[data-excel-alias-check]").forEach(cb => { cb.checked = false; });
+  };
+  const excelAliasConfirm = document.getElementById("tpl-excel-alias-confirm");
+  if (excelAliasConfirm) excelAliasConfirm.onclick = async () => {
+    const map = loadExcelCustomerAliases();
+    let n = 0;
+    document.querySelectorAll("[data-excel-alias-check]").forEach(cb => {
+      if (!cb.checked) return;
+      const id = cb.getAttribute("data-excel-alias-check");
+      const sel = document.querySelector(`select[data-excel-alias-master="${id}"]`);
+      if (!sel) return;
+      const master = sel.value;
+      const raw = sel.getAttribute("data-excel-alias-raw") || "";
+      const key = sel.getAttribute("data-excel-alias-key") || excelNormKey(raw);
+      if (!key || !master) return;
       map[key] = master;
-      localStorage.setItem("lg_excel_customer_aliases_v1", JSON.stringify(map));
-      toast(`紐づけを記憶しました（マスタは変更していません）`);
+      n += 1;
+    });
+    if (!n) return toast("チェックされた行がありません（候補を選んでチェックしてください）", "error");
+    saveExcelCustomerAliases(map);
+    toast(`${n}件の紐づけを記憶しました（マスタは変更していません）`);
+    const files = state.tplLab.excel && state.tplLab.excel.files;
+    if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: false });
+    else toast("紐づけは保存済みです。Excelを選び直すと反映されます", "error");
+  };
+  document.querySelectorAll("[data-excel-alias-apply]").forEach(btn => {
+    btn.onclick = async () => {
+      const i = btn.getAttribute("data-excel-alias-apply");
+      const sel = document.querySelector(`select[data-excel-alias-edit="${i}"]`);
+      if (!sel) return;
+      const key = sel.getAttribute("data-excel-alias-edit-key") || "";
+      const master = sel.value;
+      if (!key || !master) return toast("客先を選んでください", "error");
+      const map = loadExcelCustomerAliases();
+      map[key] = master;
+      saveExcelCustomerAliases(map);
+      toast("紐づけを訂正しました");
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: false });
+    };
+  });
+  document.querySelectorAll("[data-excel-alias-remove]").forEach(btn => {
+    btn.onclick = async () => {
+      const key = btn.getAttribute("data-excel-alias-remove-key") || "";
+      if (!key) return;
+      if (!confirm("この客先紐づけを解除しますか？（マスタは消えません）")) return;
+      const map = loadExcelCustomerAliases();
+      delete map[key];
+      saveExcelCustomerAliases(map);
+      toast("紐づけを解除しました");
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: false });
+      else render();
     };
   });
 
@@ -7396,13 +8685,61 @@ async function bindTplLabEvents() {
       if (!f) return;
       try {
         const text = await f.text();
-        const bundle = JSON.parse(text);
-        await LedgerTemplateLab.importBundle(bundle);
+        const parsed = JSON.parse(text);
+        if (parsed && parsed.format === MIGRATION_PACK_FORMAT) {
+          if (!confirm("移行パックを検知しました。既存を保護して一括復元しますか？")) return;
+          const result = await restoreLedgerMigrationPack(parsed, { replaceTemplates: false });
+          render();
+          toast("一括復元しました\n" + summarizeMigrationRestore(result));
+          return;
+        }
+        const r = await LedgerTemplateLab.importBundle(parsed, { mode: "skip", protectByCustomer: true });
         await refreshTplLabList();
         render();
-        toast("復元しました");
+        const st = r && r.status;
+        toast(st === "skipped_id" || st === "skipped_customer"
+          ? "同じテンプレートが既にあるためスキップしました（既存保護）"
+          : "復元しました");
       } catch (e) {
         toast(e.message || "復元失敗", "error");
+      }
+    };
+  }
+
+  const packExp = document.getElementById("tpl-pack-export");
+  if (packExp) {
+    packExp.onclick = async () => {
+      try {
+        const pack = await buildLedgerMigrationPack();
+        const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        const stamp = (pack.exportedAt || "").slice(0, 10).replace(/-/g, "");
+        a.download = `ledger-migration-pack-${stamp || "export"}.json`;
+        a.click();
+        toast(`一括バックアップを保存しました（テンプレ ${pack.templates.length}・検証済 ${pack.verification.templatesVerified}）`);
+      } catch (e) {
+        toast(e.message || "一括バックアップ失敗", "error");
+      }
+    };
+  }
+  const packImpBtn = document.getElementById("tpl-pack-import");
+  const packImpFile = document.getElementById("tpl-pack-import-file");
+  if (packImpBtn && packImpFile) {
+    packImpBtn.onclick = () => packImpFile.click();
+    packImpFile.onchange = async () => {
+      const f = packImpFile.files && packImpFile.files[0];
+      packImpFile.value = "";
+      if (!f) return;
+      if (!confirm("一括復元します。\n・既存テンプレート／エイリアスは上書きしません\n・不足分のみ追加\n・R・色・寸法ルールに合わない品目エイリアスは除外\nよろしいですか？")) return;
+      try {
+        const text = await f.text();
+        const pack = JSON.parse(text);
+        const result = await restoreLedgerMigrationPack(pack, { replaceTemplates: false });
+        render();
+        toast("一括復元しました\n" + summarizeMigrationRestore(result));
+      } catch (e) {
+        toast(e.message || "一括復元失敗", "error");
       }
     };
   }
@@ -7520,13 +8857,54 @@ async function bindTplLabEvents() {
     state.tplLab._testFile = f || null;
     render();
   };
+  function syncTplTestQtyInputs() {
+    const rows = state.tplLab.testResults;
+    if (!rows) return;
+    document.querySelectorAll("[data-tpl-test-qty]").forEach(el => {
+      const i = Number(el.getAttribute("data-tpl-test-qty"));
+      if (!rows[i]) return;
+      const v = String(el.value || "").trim();
+      rows[i].qty = v;
+    });
+    document.querySelectorAll("[data-tpl-test-attr-ok]").forEach(el => {
+      const i = Number(el.getAttribute("data-tpl-test-attr-ok"));
+      if (!rows[i]) return;
+      rows[i].attrConfirmed = !!el.checked;
+    });
+    rows.forEach(r => {
+      if (r.needsAttrConfirm && !r.attrConfirmed) {
+        r.uncertain = true;
+      } else if (String(r.qty || "").trim() && r.itemCode) {
+        r.uncertain = false;
+      } else if (!r.itemCode) {
+        r.uncertain = true;
+      }
+    });
+  }
+  document.querySelectorAll("[data-tpl-test-qty]").forEach(el => {
+    el.onchange = () => syncTplTestQtyInputs();
+  });
+  document.querySelectorAll("[data-tpl-test-attr-ok]").forEach(el => {
+    el.onchange = () => syncTplTestQtyInputs();
+  });
+  const testFiction = document.getElementById("tpl-test-fiction");
+  if (testFiction) testFiction.onclick = async () => {
+    if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
+    const tid = state.tplLab.selectedTemplateId;
+    if (!tid) return toast("テンプレートを選んでください", "error");
+    const tpl = await LedgerTemplateLab.getTemplate(tid);
+    if (!tpl) return toast("テンプレートがありません", "error");
+    state.tplLab.testResults = makeFictionalTplReadResults(tpl);
+    toast(`架空結果を入れました（${state.tplLab.testResults.filter(r => r.qty !== "").length} 件に点数）— OCR差し替え点`);
+    render();
+  };
   const testRun = document.getElementById("tpl-test-run");
   if (testRun) testRun.onclick = async () => {
     if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
     const tid = state.tplLab.selectedTemplateId;
     if (!tid) return toast("テンプレートを選んでください", "error");
     const f = state.tplLab._testFile;
-    if (!f) return toast("記入済み画像を選んでください", "error");
+    if (!f) return toast("記入済み画像を選んでください（または架空結果を使う）", "error");
     const tpl = await LedgerTemplateLab.getTemplate(tid);
     if (!tpl) return toast("テンプレートがありません", "error");
     state.tplLab.testBusy = true;
@@ -7541,14 +8919,56 @@ async function bindTplLabEvents() {
       const rows = await ocrTemplateTensuOnly(dataUrl, tpl, p => {
         /* progress optional */
       });
-      state.tplLab.testResults = rows;
-      toast(`試験読取完了（${rows.filter(r => r.qty !== "").length} 件に点数）— 保存していません`);
+      // OCR結果にも特殊品目フラグを付与（同一パイプライン）
+      state.tplLab.testResults = rows.map(r => {
+        const label = r.itemLabel || r.printedName || "";
+        const needs = itemNeedsAttrIndividualConfirm(label);
+        return {
+          ...r,
+          fiction: false,
+          needsAttrConfirm: needs,
+          uncertain: needs || !String(r.itemCode || "").trim()
+        };
+      });
+      toast(`試験読取完了（${rows.filter(r => r.qty !== "").length} 件に点数）`);
     } catch (e) {
       toast(e.message || "試験読取失敗", "error");
     } finally {
       state.tplLab.testBusy = false;
       render();
     }
+  };
+  const testApply = document.getElementById("tpl-test-apply-input");
+  if (testApply) testApply.onclick = async () => {
+    if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
+    const tid = state.tplLab.selectedTemplateId;
+    if (!tid) return toast("テンプレートを選んでください", "error");
+    syncTplTestQtyInputs();
+    const tpl = await LedgerTemplateLab.getTemplate(tid);
+    if (!tpl) return toast("テンプレートがありません", "error");
+    if (!(state.tplLab.testResults && state.tplLab.testResults.length)) {
+      return toast("先に架空結果またはOCRを実行してください", "error");
+    }
+    const { filled, held } = applyTplLabResultsToLedgerInput(tpl, state.tplLab.testResults);
+    render();
+    toast(`数量を反映しました（確定 ${filled}／未確定保留 ${held}）。確認後「伝票へ」で送信（隔離は ?demo=1）`);
+  };
+  const testMark = document.getElementById("tpl-test-mark-verified");
+  if (testMark) testMark.onclick = async () => {
+    const tid = state.tplLab.selectedTemplateId;
+    if (!tid) return toast("テンプレートを選んでください", "error");
+    if (!(state.tplLab.testResults && state.tplLab.testResults.length)) {
+      return toast("先に試験読み取りを実行してください", "error");
+    }
+    if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
+    const tpl = await LedgerTemplateLab.getTemplate(tid);
+    if (!tpl) return toast("テンプレートがありません", "error");
+    tpl.labMeta = tpl.labMeta || { source: "manual", contentKey: "", readVerifiedAt: null };
+    tpl.labMeta.readVerifiedAt = new Date().toISOString();
+    await LedgerTemplateLab.putTemplate(tpl);
+    state.tplLab.list = await LedgerTemplateLab.listTemplates();
+    toast("読取検証済みにしました（本番データには未反映）");
+    render();
   };
 
   requestAnimationFrame(() => drawTplOverlay());

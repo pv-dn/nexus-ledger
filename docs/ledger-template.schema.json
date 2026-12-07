@@ -168,6 +168,26 @@
         }
       }
     },
+    "labMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "端末内Lab用。本番Firestoreには送らない",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["manual", "excel-bulk", "auto", "hybrid"]
+        },
+        "contentKey": {
+          "type": "string",
+          "description": "客先・品目並びの指紋。再登録時の変更検知用"
+        },
+        "readVerifiedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "試験読取で検証済みにした日時。null=登録のみ"
+        }
+      }
+    },
     "createdAt": { "type": "string", "format": "date-time" },
     "updatedAt": { "type": "string", "format": "date-time" },
     "notes": { "type": "string" }

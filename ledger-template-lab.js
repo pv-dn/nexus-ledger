@@ -37,6 +37,27 @@
     return "id_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
   }
 
+  /** Excel一括・複数客先で共有する幾何（PAPER_FORM 相当）。紙校正後に差し替え可 */
+  const SHARED_LAYOUT_ID = "shared_paper_form_v1";
+
+  function contentKeyFromParts(customerId, layoutFingerprint, rows) {
+    const items = (rows || [])
+      .filter(r => r && r.enabled)
+      .map(r => [String(r.printedName || ""), String(r.itemCode || ""), String(r.itemLabel || "")]);
+    return JSON.stringify({
+      customerId: String(customerId || ""),
+      fp: String(layoutFingerprint || ""),
+      items
+    });
+  }
+
+  async function findByCustomerId(customerId) {
+    const idStr = String(customerId || "");
+    if (!idStr) return null;
+    const list = await listTemplates();
+    return list.find(t => String(t.customerId) === idStr) || null;
+  }
+
   function defaultFromPaperForm(paperForm) {
     const pf = paperForm || {};
     return {
@@ -70,6 +91,11 @@
         ignoreColumns: ["arai", "shiage", "hoso"]
       },
       detection: { source: "manual", confidence: null },
+      labMeta: {
+        source: "manual",
+        contentKey: "",
+        readVerifiedAt: null
+      },
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       notes: ""
@@ -235,24 +261,74 @@
     return new Blob([arr], { type: mime || "application/octet-stream" });
   }
 
-  async function importBundle(bundle) {
+  /**
+   * @param {object} bundle
+   * @param {{ mode?: "skip"|"replace", protectByCustomer?: boolean }} [opts]
+   *   mode=skip: 同一 templateId があれば何もしない（既定・既存保護）
+   *   mode=replace: 上書き
+   *   protectByCustomer: 同一 customerId の別 template があるときも skip（既定 true）
+   */
+  async function importBundle(bundle, opts) {
     if (!bundle || bundle.format !== "nexus-ledger-template-bundle") {
       throw new Error("未知のバックアップ形式です");
     }
+    const mode = (opts && opts.mode) || "skip";
+    const protectByCustomer = !opts || opts.protectByCustomer !== false;
     const tpl = bundle.template;
     if (!tpl || !tpl.templateId) throw new Error("テンプレートが不正です");
+
+    const existingById = await getTemplate(tpl.templateId);
+    if (existingById && mode === "skip") {
+      return { template: existingById, status: "skipped_id" };
+    }
+    if (protectByCustomer && tpl.customerId) {
+      const byCust = await findByCustomerId(tpl.customerId);
+      if (byCust && byCust.templateId !== tpl.templateId && mode === "skip") {
+        return { template: byCust, status: "skipped_customer" };
+      }
+    }
+
     if (bundle.image && bundle.image.base64) {
       const blob = base64ToBlob(bundle.image.base64, bundle.image.mime || "image/png");
+      const imageId = (mode === "replace" && existingById && existingById.blankImageId)
+        ? existingById.blankImageId
+        : (bundle.image.imageId || tpl.blankImageId || ("img_" + id().slice(3)));
       await putImage(blob, {
-        imageId: bundle.image.imageId || tpl.blankImageId || ("img_" + id().slice(3)),
+        imageId,
         mime: bundle.image.mime,
         width: bundle.image.width,
         height: bundle.image.height
       });
-      tpl.blankImageId = bundle.image.imageId || tpl.blankImageId;
+      tpl.blankImageId = imageId;
     }
     await putTemplate(tpl);
-    return tpl;
+    return { template: tpl, status: existingById ? "replaced" : "added" };
+  }
+
+  async function exportAllBundles() {
+    const list = await listTemplates();
+    const bundles = [];
+    for (const t of list) {
+      bundles.push(await exportBundle(t.templateId));
+    }
+    return bundles;
+  }
+
+  async function importBundles(bundles, opts) {
+    const results = { added: 0, replaced: 0, skipped_id: 0, skipped_customer: 0, errors: [] };
+    for (const b of bundles || []) {
+      try {
+        const r = await importBundle(b, opts);
+        const st = (r && r.status) || "added";
+        if (st === "added") results.added += 1;
+        else if (st === "replaced") results.replaced += 1;
+        else if (st === "skipped_id") results.skipped_id += 1;
+        else if (st === "skipped_customer") results.skipped_customer += 1;
+      } catch (e) {
+        results.errors.push(String(e && e.message || e));
+      }
+    }
+    return results;
   }
 
   /** 画像長辺を上限で再エンコード（容量対策） */
@@ -327,6 +403,9 @@
 
   global.LedgerTemplateLab = {
     DB_NAME,
+    SHARED_LAYOUT_ID,
+    contentKeyFromParts,
+    findByCustomerId,
     defaultFromPaperForm,
     ensureRows,
     putImage,
@@ -340,6 +419,8 @@
     blobToDataUrl,
     exportBundle,
     importBundle,
+    exportAllBundles,
+    importBundles,
     normalizeImageBlob,
     ingestBlankFile,
     id
