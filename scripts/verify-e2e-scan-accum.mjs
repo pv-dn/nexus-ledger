@@ -229,8 +229,8 @@ try {
     return out;
   }, blankB64);
 
-  step("recovery baseline v132", report.recovery && report.recovery.commit === "eb64fc9" && /v132/.test(report.recovery.build || ""), JSON.stringify(report.recovery));
-  step("build v133", /v133-scan-accum/.test(report.build || ""), report.build);
+  step("recovery baseline v133", report.recovery && report.recovery.commit === "f637ef8" && /v133/.test(report.recovery.build || ""), JSON.stringify(report.recovery));
+  step("build v134", /v134-scan-wait/.test(report.build || ""), report.build);
 
   step("A: confirm accum + next scan wait",
     report.a && report.a.ok && report.a.nextScan && report.a.customerCleared && report.a.qtyCleared

@@ -169,7 +169,7 @@ try {
     };
   }, blankB64);
 
-  step("recovery baseline recorded", core.recovery && core.recovery.commit === "eb64fc9" && /v132/.test(core.recovery.build || ""), JSON.stringify(core.recovery));
+  step("recovery baseline recorded", core.recovery && core.recovery.commit === "f637ef8" && /v133/.test(core.recovery.build || ""), JSON.stringify(core.recovery));
   step("initial numpad collapsed", core.initialOpen === false && core.collapsedDom && core.railCollapsed);
   step("persistent zone visible when collapsed", core.persistentIssue && core.persistentAccum && core.persistentBatch);
   step("qty tap opens numpad", core.afterFocusOpen && core.openDom);

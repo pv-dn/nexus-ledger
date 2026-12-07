@@ -308,6 +308,29 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#2d6a4f;color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;z-index:60;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 .toast.error{background:#c62828}
 .empty{text-align:center;padding:40px 16px;color:#888;font-size:14px}
+/* スキャン待機（客先未選択・スキャンモード専用） */
+.scan-wait-board{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:calc(14px * var(--ui-scale, 1));min-height:min(52vh,420px);padding:calc(18px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1));box-sizing:border-box;text-align:center}
+.scan-wait-lot{font-size:calc(28px * var(--ui-scale, 1));font-weight:900;color:#1a1a2e;letter-spacing:.02em;line-height:1.15}
+.scan-wait-lot .muted{display:block;font-size:calc(12px * var(--ui-scale, 1));font-weight:700;color:#5a7a90;margin-top:4px}
+.scan-wait-stats{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 10px}
+.scan-wait-stat{flex:1 1 120px;max-width:180px;padding:10px 12px;border-radius:12px;background:#f7fbfe;border:1px solid #d5e3ef;color:#1a4a62}
+.scan-wait-stat .n{display:block;font-size:calc(22px * var(--ui-scale, 1));font-weight:900;font-variant-numeric:tabular-nums;line-height:1.1}
+.scan-wait-stat .l{display:block;font-size:calc(11px * var(--ui-scale, 1));font-weight:700;margin-top:4px;opacity:.85}
+.scan-wait-stat.sent{background:#f3f6f4;border-color:#c5d5cb;color:#2d6a4f}
+.scan-wait-alerts{display:flex;flex-direction:column;gap:6px}
+.scan-wait-alert{padding:10px 12px;border-radius:10px;font-size:calc(13px * var(--ui-scale, 1));font-weight:800;line-height:1.4;text-align:left}
+.scan-wait-alert.warn{background:#fff8e1;border:1px solid #f0c36d;color:#854f0b}
+.scan-wait-alert.danger{background:#ffebee;border:1px solid #ef9a9a;color:#b71c1c}
+.scan-wait-guide{font-size:calc(18px * var(--ui-scale, 1));font-weight:800;color:#1a1a2e;line-height:1.45;margin:4px 0 0}
+.scan-wait-guide .sub{display:block;font-size:calc(12px * var(--ui-scale, 1));font-weight:600;color:#5a7a90;margin-top:6px}
+.btn-scan-wait-main{width:100%;max-width:420px;margin:0 auto;min-height:64px;padding:16px 18px;border:none;border-radius:14px;background:#0277BD;color:#fff;font-size:calc(20px * var(--ui-scale, 1));font-weight:900;font-family:inherit;cursor:pointer;line-height:1.25;box-shadow:0 4px 14px rgba(2,119,189,.28)}
+.btn-scan-wait-main:active{transform:translateY(1px)}
+.btn-scan-wait-main small{display:block;font-size:calc(12px * var(--ui-scale, 1));font-weight:700;opacity:.92;margin-top:4px}
+.scan-wait-last{margin:0 auto;max-width:420px;padding:12px 14px;border-radius:12px;background:#eefaf6;border:1px solid #9ad4c4;color:#1b5e50;text-align:left}
+.scan-wait-last .tag{font-size:calc(11px * var(--ui-scale, 1));font-weight:800;opacity:.8}
+.scan-wait-last .who{font-size:calc(16px * var(--ui-scale, 1));font-weight:900;margin-top:2px}
+.scan-wait-last .pts{font-size:calc(14px * var(--ui-scale, 1));font-weight:800;margin-top:2px}
+.scan-wait-nolot{padding:14px 16px;border-radius:12px;background:#fff8e1;border:1px solid #f0c36d;color:#854f0b;font-size:calc(14px * var(--ui-scale, 1));font-weight:800;line-height:1.45}
 .sync-note{font-size:11px;color:#888;text-align:center;margin-top:8px}
 .master-subtabs{display:flex;gap:8px;margin-bottom:12px}
 .master-subtab{flex:1;padding:10px;border:1px solid #c5d6e4;border-radius:8px;background:#eef4f8;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;color:#456}
@@ -594,9 +617,9 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v133-scan-accum";
-/** 正常動作確認済みの復旧基準（v132 右レールレイアウト） */
-const RECOVERY_BASELINE = { build: "20261207-v132-rail-layout", commit: "eb64fc9" };
+const APP_BUILD = "20261207-v134-scan-wait";
+/** 正常動作確認済みの復旧基準（v133 スキャン確認→ロット蓄積） */
+const RECOVERY_BASELINE = { build: "20261207-v133-scan-accum", commit: "f637ef8" };
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -1784,18 +1807,59 @@ function summarizeLotBasket(lotNo) {
   const waiting = entries.filter(e => e.status === "uncertain" || e.status === "sending");
   const sent = entries.filter(e => e.status === "sent");
   const pts = (rows) => rows.reduce((s, e) => s + (e.items || []).reduce((t, it) => t + (Number(it.qty) || 0), 0), 0);
+  const uniqueClients = (rows) => {
+    const set = new Set();
+    (rows || []).forEach(e => {
+      const n = String(e && e.client || "").trim();
+      if (n) set.add(n);
+    });
+    return set.size;
+  };
   return {
     lotNo: String(lotNo || ""),
     total: entries.length,
     confirmedCount: confirmed.length,
+    confirmedClientCount: uniqueClients(confirmed),
     waitingCount: waiting.length,
     sentCount: sent.length,
+    sentClientCount: uniqueClients(sent),
     failedCount: entries.filter(e => e.status === "failed").length,
     uncertainCount: entries.filter(e => e.status === "uncertain").length,
     confirmedPts: pts(confirmed),
     sentPts: pts(sent),
     entries
   };
+}
+
+/** 直前蓄積をロット別に記憶（表示専用。業務データではない） */
+function rememberLastLotAccum(lotNo, client, items, mode) {
+  const lot = String(lotNo || "").trim();
+  if (!lot || !client) return;
+  const pts = (items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0);
+  if (!state.lastLotAccumByLot || typeof state.lastLotAccumByLot !== "object") {
+    state.lastLotAccumByLot = {};
+  }
+  state.lastLotAccumByLot[lot] = {
+    client: String(client),
+    pts,
+    itemCount: (items || []).length,
+    mode: mode || "add",
+    at: new Date().toISOString()
+  };
+}
+
+function getLastLotAccumForCurrentLot() {
+  const lot = String(state.lotNo || "").trim();
+  if (!lot) return null;
+  const map = state.lastLotAccumByLot || {};
+  const hit = map[lot];
+  if (!hit || hit.client == null) return null;
+  // 別ロットの情報は絶対に出さない
+  return hit;
+}
+
+function isScanWaitBoardActive() {
+  return state.rightPaneMode === "scan" && !String(state.customer || "").trim();
 }
 
 function appendDemoIssueQueue(payload) {
@@ -1908,6 +1972,7 @@ function accumulateCurrentToLotBasket(opts) {
       note: "訂正置換"
     });
     setLotBasketEntries(lotNo, next);
+    rememberLastLotAccum(lotNo, state.customer, items, "replace");
     return { ok: true, mode: "replace", count: summarizeLotBasket(lotNo).confirmedCount };
   }
 
@@ -1929,6 +1994,7 @@ function accumulateCurrentToLotBasket(opts) {
     note: mode === "extra" ? "別紙" : ""
   });
   setLotBasketEntries(lotNo, entries);
+  rememberLastLotAccum(lotNo, state.customer, items, mode || "add");
   return { ok: true, mode: mode || "add", sheetSeq, count: summarizeLotBasket(lotNo).confirmedCount };
 }
 
@@ -2635,6 +2701,8 @@ state = {
   scannerShareHelp: false, // ScanSnap共有の手順パネル
   shareDiag: null, // 共有経路の段階診断（OCRには使わない）
   rightPaneMode: loadRightPaneMode(), // "scan" | "manual" — 表示のみ。入力データは別state
+  /** ロット別の直前蓄積（表示用。別ロットへ混入させない） lotNo → { client, pts, at, mode } */
+  lastLotAccumByLot: {},
   tabletPreviewProfile: loadTabletPreviewProfile(), // null | ideal|typical|strict
   tabletPreview: false // 互換フラグ。setTabletPreviewProfile で同期
 };
@@ -7542,6 +7610,70 @@ function renderItemRow(it, i) {
   </div>`;
 }
 
+/** スキャンモード・客先未選択の中央待機ボード（表示のみ） */
+function renderScanWaitBoard() {
+  const lot = String(state.lotNo || "").trim();
+  const sum = lot ? summarizeLotBasket(lot) : null;
+  const last = getLastLotAccumForCurrentLot();
+  const hasAny = !!(sum && (sum.total > 0 || last));
+  const guide = hasAny
+    ? "次の紙台帳を読み取ってください"
+    : "紙台帳を読み取ってください";
+  const guideSub = hasAny
+    ? "確認が終わったら、また「確定してロットに蓄積」へ"
+    : "ScanSnapで読んだあと、点数を確認して蓄積します";
+
+  const lotBlock = lot
+    ? `<div class="scan-wait-lot">ロット ${esc(lot)}<span class="muted">納品日 ${esc(state.deliveryDate || todayInput())}</span></div>`
+    : `<div class="scan-wait-nolot">先に上の「ロット番号」を選んでください。選ぶとここに進捗が出ます。</div>`;
+
+  const stats = sum ? `
+    <div class="scan-wait-stats" aria-label="ロット蓄積の進捗">
+      <div class="scan-wait-stat">
+        <span class="n">${sum.confirmedClientCount}</span>
+        <span class="l">確認済客先</span>
+      </div>
+      <div class="scan-wait-stat">
+        <span class="n">${sum.confirmedPts}</span>
+        <span class="l">未送信の合計点</span>
+      </div>
+      <div class="scan-wait-stat sent">
+        <span class="n">${sum.sentClientCount}</span>
+        <span class="l">送信済客先</span>
+      </div>
+    </div>` : "";
+
+  const alerts = [];
+  if (sum && sum.uncertainCount > 0) {
+    alerts.push(`<div class="scan-wait-alert warn">要確認 ${sum.uncertainCount} 件 — 一覧で状態を確かめてから一括送信してください</div>`);
+  }
+  if (sum && sum.failedCount > 0) {
+    alerts.push(`<div class="scan-wait-alert danger">送信失敗 ${sum.failedCount} 件 — 残っているので再送できます</div>`);
+  }
+  if (sum && sum.waitingCount > 0 && sum.uncertainCount === 0 && sum.failedCount === 0) {
+    // sending のみなど
+    alerts.push(`<div class="scan-wait-alert warn">処理中／要確認 ${sum.waitingCount} 件があります</div>`);
+  }
+
+  const lastBlock = (hasAny && last)
+    ? `<div class="scan-wait-last" aria-label="直前の蓄積">
+        <div class="tag">直前に蓄積（このロット）</div>
+        <div class="who">${esc(last.client)}</div>
+        <div class="pts">${Number(last.pts) || 0} 点${last.mode === "replace" ? " · 訂正置換" : (last.mode === "extra" ? " · 別紙" : "")}</div>
+      </div>`
+    : "";
+
+  return `
+    <div class="scan-wait-board" id="scan-wait-board">
+      ${lotBlock}
+      ${stats}
+      ${alerts.length ? `<div class="scan-wait-alerts">${alerts.join("")}</div>` : ""}
+      <div class="scan-wait-guide">${esc(guide)}<span class="sub">${esc(guideSub)}</span></div>
+      <button type="button" class="btn-scan-wait-main" id="btn-open-scansnap-main" title="ScanSnap Home を開きます">ScanSnapで読む<small>Homeを開く · 右のカメラ／ファイルも使えます</small></button>
+      ${lastBlock}
+    </div>`;
+}
+
 function renderInputTab() {
   const groupsAll = customersGrouped();
   const hasNamedGroup = groupsAll.some(g => g.group !== UNGROUPED_LABEL);
@@ -7558,9 +7690,12 @@ function renderInputTab() {
             <select id="cust-group-select">${renderCustomerGroupOptions(activeGroup)}</select>${groupHint}</div>`;
   const layout = itemLayoutMeta();
   const headUnit = `<div class="list-head-unit"><span>品名</span><span>数量</span></div>`;
+  const scanWait = isScanWaitBoardActive();
 
   let body = "";
-  if (state.items.length === 0) {
+  if (scanWait) {
+    body = renderScanWaitBoard();
+  } else if (state.items.length === 0) {
     body = `<div class="empty">${state.customer ? "品目がありません" : "客先を選択してください"}</div>`;
   } else {
     const colsHtml = [];
@@ -7600,9 +7735,9 @@ function renderInputTab() {
         </div>
       </div>
       <div class="items-panel" style="--iz:${state.itemZoom}">
-        <button type="button" class="scroll-btn" id="scroll-up" aria-label="上へスクロール">▲ 上へ</button>
+        ${scanWait ? "" : `<button type="button" class="scroll-btn" id="scroll-up" aria-label="上へスクロール">▲ 上へ</button>`}
         <div class="card items-scroll" id="items-scroll">${body}</div>
-        <button type="button" class="scroll-btn" id="scroll-down" aria-label="下へスクロール">▼ 下へ</button>
+        ${scanWait ? "" : `<button type="button" class="scroll-btn" id="scroll-down" aria-label="下へスクロール">▼ 下へ</button>`}
       </div>
     </div>`;
 }
@@ -8231,6 +8366,33 @@ window.LedgerE2E = {
       rows: (ps.rows || []).map(r => ({ name: r.name, qty: r.qty })),
       hasConfirmBtn: !!document.getElementById("paper-scan-confirm-accum")
     };
+  },
+  getScanWaitSnapshot: () => {
+    const board = document.getElementById("scan-wait-board");
+    const mainBtn = document.getElementById("btn-open-scansnap-main");
+    const last = getLastLotAccumForCurrentLot();
+    const sum = state.lotNo ? summarizeLotBasket(state.lotNo) : null;
+    return {
+      active: isScanWaitBoardActive(),
+      visible: !!board,
+      mainBtn: !!mainBtn,
+      lotNo: state.lotNo || "",
+      guide: board ? (board.querySelector(".scan-wait-guide") || {}).textContent || "" : "",
+      lastClient: last ? last.client : null,
+      lastPts: last ? last.pts : null,
+      confirmedClients: sum ? sum.confirmedClientCount : 0,
+      unsentPts: sum ? sum.confirmedPts : 0,
+      uncertain: sum ? sum.uncertainCount : 0,
+      failed: sum ? sum.failedCount : 0,
+      sentClients: sum ? sum.sentClientCount : 0,
+      rightPaneMode: state.rightPaneMode,
+      customer: state.customer || ""
+    };
+  },
+  setRightPaneModeForTest: (mode) => {
+    setRightPaneMode(mode === "scan" ? "scan" : "manual");
+    if (isActiveSession()) render();
+    return state.rightPaneMode;
   },
   setLotNo: (n) => { saveLotNo(String(n || "").trim()); return state.lotNo; },
   setDeliveryDate: (d) => { state.deliveryDate = String(d || "").trim(); return state.deliveryDate; },
@@ -10758,6 +10920,8 @@ function render() {
   }
   const openScanSnapBtn = document.getElementById("btn-open-scansnap");
   if (openScanSnapBtn) openScanSnapBtn.onclick = () => openScanSnapHomeApp();
+  const openScanSnapMain = document.getElementById("btn-open-scansnap-main");
+  if (openScanSnapMain) openScanSnapMain.onclick = () => openScanSnapHomeApp();
   const shareHelpBtn = document.getElementById("btn-scanner-share-help");
   if (shareHelpBtn) shareHelpBtn.onclick = () => openScannerShareHelp();
   if (state.scannerShareHelp) {
