@@ -594,9 +594,9 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v132-rail-layout";
-/** 正常動作確認済みの復旧基準（ロット蓄積段階A） */
-const RECOVERY_BASELINE = { build: "20261207-v130-lot-basket-a", commit: "fdedce8" };
+const APP_BUILD = "20261207-v133-scan-accum";
+/** 正常動作確認済みの復旧基準（v132 右レールレイアウト） */
+const RECOVERY_BASELINE = { build: "20261207-v132-rail-layout", commit: "eb64fc9" };
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -5187,11 +5187,12 @@ function closePaperScan() {
   state.paperScan = null;
   render();
 }
-function applyPaperScanToItems() {
-  if (!state.paperScan || !Array.isArray(state.paperScan.rows)) return;
+
+/** 紙確認の点数を入力品目へ載せるだけ（モーダルは閉じない） */
+function applyPaperScanRowsToStateItems() {
+  if (!state.paperScan || !Array.isArray(state.paperScan.rows)) return { filled: 0 };
   const byName = Object.fromEntries(state.paperScan.rows.map(r => [r.name, r]));
   let filled = 0;
-  const fromScanner = state.paperScan.source === "scanner";
   state.items = state.items.map(it => {
     const hit = byName[it.name];
     if (!hit) return it;
@@ -5200,6 +5201,13 @@ function applyPaperScanToItems() {
     filled += 1;
     return { ...it, outQty: q };
   });
+  return { filled };
+}
+
+function applyPaperScanToItems() {
+  if (!state.paperScan || !Array.isArray(state.paperScan.rows)) return;
+  const fromScanner = state.paperScan.source === "scanner";
+  const { filled } = applyPaperScanRowsToStateItems();
   closePaperScan();
   state.focus = null;
   state.buffer = "";
@@ -5214,6 +5222,193 @@ function applyPaperScanToItems() {
     setTimeout(() => {
       try { pickPaperScanScannerFile(); } catch {}
     }, 450);
+  }
+}
+
+/** 蓄積成功後: 納品日・ロットだけ残して次スキャン待機へ（前客先・数量・画像を混入させない） */
+function resetWorkspaceForNextLotScan() {
+  const lotNo = state.lotNo;
+  const deliveryDate = state.deliveryDate;
+  if (state.paperScan && state.paperScan.phase === "warping") {
+    _paperWarpJobId += 1;
+    try { window.PaperWarp?.resetOpenCvWorker?.("next-scan"); } catch {}
+  }
+  stopPaperScanCamera();
+  state.paperScan = null;
+  state.customer = "";
+  state.custGroup = "";
+  state.items = [];
+  state.focus = null;
+  state.buffer = "";
+  state.numpadOpen = false;
+  state.itemAddOpen = false;
+  state.lotBasketDetailOpen = false;
+  state.deliveryDateFromCycle = false;
+  state.tab = 0;
+  setRightPaneMode("scan", true);
+  state.lotNo = lotNo;
+  state.deliveryDate = deliveryDate;
+  ensureLotPersists();
+}
+
+let _scanAccumBusy = false;
+
+/**
+ * 紙確認画面: 数量反映＋ロット蓄積を1操作で行う。
+ * 成功時のみ次スキャン待機へ。失敗時は読み取り結果（訂正含む）を保持。
+ */
+function confirmPaperScanAndAccumulateToLot(opts) {
+  const o = opts || {};
+  if (_scanAccumBusy) return { ok: false, busy: true, reason: "処理中です" };
+  if (!state.paperScan || state.paperScan.busy) {
+    return { ok: false, reason: "読み取り結果がありません" };
+  }
+  if (!Array.isArray(state.paperScan.rows) || state.paperScan.phase === "camera"
+    || state.paperScan.phase === "warping" || state.paperScan.phase === "ocr"
+    || state.paperScan.phase === "pickCustomer") {
+    return { ok: false, reason: "確認画面の読み取り結果がありません" };
+  }
+  if (!state.lotNo) return { ok: false, reason: "ロット番号を先に選んでください" };
+  if (!state.customer) return { ok: false, reason: "客先が未確定のため蓄積できません" };
+  const customerKnown = (state.customers || []).some(c => c.name === state.customer);
+  if (!customerKnown) return { ok: false, reason: "客先がマスタ未登録のため蓄積できません" };
+
+  _scanAccumBusy = true;
+  const itemsBackup = (state.items || []).map(it => ({ ...it }));
+  const clientLabel = state.customer;
+  try {
+    applyPaperScanRowsToStateItems();
+    const result = accumulateCurrentToLotBasket(o.mode ? { mode: o.mode } : {});
+    if (result.needChoice) {
+      state.items = itemsBackup;
+      return result;
+    }
+    if (!result.ok) {
+      state.items = itemsBackup;
+      return result;
+    }
+    const summary = summarizeLotBasket(state.lotNo);
+    resetWorkspaceForNextLotScan();
+    return {
+      ok: true,
+      mode: result.mode,
+      sheetSeq: result.sheetSeq,
+      count: result.count,
+      client: clientLabel,
+      confirmedCount: summary.confirmedCount,
+      confirmedPts: summary.confirmedPts
+    };
+  } finally {
+    _scanAccumBusy = false;
+  }
+}
+
+async function handleConfirmPaperScanAccumulateClick() {
+  if (_scanAccumBusy) return;
+  if (!state.paperScan) return;
+  document.querySelectorAll("[data-paper-qty]").forEach(inp => {
+    const i = +inp.dataset.paperQty;
+    if (state.paperScan.rows && state.paperScan.rows[i]) {
+      state.paperScan.rows[i].qty = String(inp.value || "").trim();
+    }
+  });
+  const finishOk = (r) => {
+    toast(`ロット ${state.lotNo} に「${r.client}」を蓄積（確認済 ${r.confirmedCount}・未送信 ${r.confirmedPts}点）`);
+    render();
+  };
+  const first = confirmPaperScanAndAccumulateToLot();
+  if (first.ok) {
+    finishOk(first);
+    return;
+  }
+  if (first.busy) return;
+  if (first.needChoice) {
+    const msg = `${first.reason}（${first.existingCount}件）。\n\nOK = 訂正として置き換え\nキャンセル後にもう一度押し、別紙追加が必要な場合は次の確認で別紙を選んでください。\n\n訂正として置き換えますか？`;
+    if (confirm(msg)) {
+      const r = confirmPaperScanAndAccumulateToLot({ mode: "replace" });
+      if (r.ok) finishOk(r);
+      else toast(r.reason || "蓄積に失敗", "error");
+      render();
+      return;
+    }
+    if (confirm("別紙として追加しますか？（送信時は同じ客先なら点数をマージします。業務ルール確定までの仮）")) {
+      const r = confirmPaperScanAndAccumulateToLot({ mode: "extra" });
+      if (r.ok) finishOk(r);
+      else toast(r.reason || "蓄積に失敗", "error");
+      render();
+      return;
+    }
+    toast("蓄積をキャンセルしました");
+    render();
+    return;
+  }
+  toast(first.reason || "蓄積できません", "error");
+  render();
+}
+
+/**
+ * 架空／テンプレ試験結果から数量反映＋ロット蓄積（デモ連続検証用）。
+ * OCRエンジンは使わない。成功時は次スキャン待機へ。
+ */
+function confirmTplLabAndAccumulateToLot(opts) {
+  const o = opts || {};
+  if (_scanAccumBusy) return { ok: false, busy: true, reason: "処理中です" };
+  if (!state.lotNo) return { ok: false, reason: "ロット番号を先に選んでください" };
+  const tpl = o.tpl;
+  const results = o.results || (state.tplLab && state.tplLab.testResults);
+  if (!tpl || !(results && results.length)) {
+    return { ok: false, reason: "読み取り結果がありません" };
+  }
+  _scanAccumBusy = true;
+  const backup = {
+    customer: state.customer,
+    items: (state.items || []).map(it => ({ ...it })),
+    focus: state.focus,
+    buffer: state.buffer,
+    rightPaneMode: state.rightPaneMode,
+    numpadOpen: state.numpadOpen,
+    tab: state.tab
+  };
+  try {
+    applyTplLabResultsToLedgerInput(tpl, results);
+    if (!state.customer) {
+      Object.assign(state, {
+        customer: backup.customer,
+        items: backup.items,
+        focus: backup.focus,
+        buffer: backup.buffer
+      });
+      return { ok: false, reason: "客先が未確定のため蓄積できません" };
+    }
+    const result = accumulateCurrentToLotBasket(o.mode ? { mode: o.mode } : {});
+    if (result.needChoice || !result.ok) {
+      state.customer = backup.customer;
+      state.items = backup.items;
+      state.focus = backup.focus;
+      state.buffer = backup.buffer;
+      state.rightPaneMode = backup.rightPaneMode;
+      state.numpadOpen = backup.numpadOpen;
+      state.tab = backup.tab;
+      return result;
+    }
+    const clientLabel = state.customer;
+    const summary = summarizeLotBasket(state.lotNo);
+    // 試験結果は次の客先用にクリア（混入防止）。テンプレ選択は残す
+    if (state.tplLab) {
+      state.tplLab.testResults = null;
+      state.tplLab.view = "list";
+    }
+    resetWorkspaceForNextLotScan();
+    return {
+      ok: true,
+      mode: result.mode,
+      count: result.count,
+      client: clientLabel,
+      confirmedCount: summary.confirmedCount,
+      confirmedPts: summary.confirmedPts
+    };
+  } finally {
+    _scanAccumBusy = false;
   }
 }
 
@@ -5541,7 +5736,7 @@ function renderPaperScanModal() {
     : `<div class="empty" style="padding:12px">紙から読めた行がありません</div>`;
   const progressLabel = ps.busy
     ? (ps.ocrStatus || `読み取り中… ${Math.round((ps.progress || 0) * 100)}%`)
-    : "確認して「数量に反映」";
+    : "確認したら「確定してロットに蓄積」（または数量のみ反映）";
   const detectedLine = ps.detectedCustomer
     ? `紙の客先名「${esc(ps.detectedCustomer)}」${ps.detectedGroup ? `（グループ ${esc(ps.detectedGroup)}）` : ""}→ 紐づけ「${esc(state.customer)}」。`
     : `客先「${esc(state.customer)}」。`;
@@ -5610,13 +5805,14 @@ function renderPaperScanModal() {
             <div class="paper-scan-rows">${rows}</div>
           </div>
         </div>
-        <div class="paper-scan-actions" style="flex-wrap:wrap">
+        <div class="paper-scan-actions" style="flex-wrap:wrap;gap:8px">
           <button type="button" class="btn btn-ghost" id="paper-scan-cancel">キャンセル</button>
           ${ps.source === "scanner" ? `<button type="button" class="btn btn-ghost" id="paper-scan-rotate-180" ${ps.busy ? "disabled" : ""}>上下逆なら180°再読取</button>` : ""}
           <button type="button" class="btn btn-ghost" id="paper-scan-apply-raw-verify" ${ps.busy || !paperRaw.length ? "disabled" : ""} title="pricesマスタは変更しません">紙の行で反映テスト</button>
-          <button type="button" class="btn btn-primary" id="paper-scan-apply" ${ps.busy ? "disabled" : ""}>数量に反映</button>
+          <button type="button" class="btn btn-primary" id="paper-scan-apply" ${ps.busy ? "disabled" : ""} title="数量だけ入力画面へ反映（蓄積はしない）">数量に反映</button>
+          <button type="button" class="btn btn-lot-accum" id="paper-scan-confirm-accum" ${ps.busy || !state.lotNo || !state.customer ? "disabled" : ""} style="flex:1 1 100%;min-height:52px;font-size:16px;font-weight:900">確定してロットに蓄積</button>
         </div>
-        <p style="font-size:11px;color:#888;margin:8px 0 0;line-height:1.4">「紙の行で反映テスト」は画面上の仮品目だけに点数を載せます。クラウドの品目マスタは書き換えません。通常の客先を選び直すと元に戻ります。</p>
+        <p style="font-size:11px;color:#888;margin:8px 0 0;line-height:1.4">「確定してロットに蓄積」は数量反映と蓄積を一度に行い、成功すると次のスキャン待機に戻ります（PCへは送りません）。「数量に反映」は従来どおり手入力修正用です。</p>
       </div>
     </div>`;
 }
@@ -8008,9 +8204,71 @@ window.LedgerE2E = {
   recoverLotBasketUncertainStates,
   readDemoIssueQueue,
   clearDemoIssueQueue,
+  confirmPaperScanAndAccumulateToLot,
+  confirmTplLabAndAccumulateToLot,
+  applyPaperScanRowsToStateItems,
+  resetWorkspaceForNextLotScan,
+  setScanAccumBusyForTest: (v) => { _scanAccumBusy = !!v; },
+  isScanAccumBusy: () => !!_scanAccumBusy,
+  setItemsForTest: (items) => {
+    state.items = (items || []).map(it => ({
+      code: it.code || "",
+      name: it.name || "",
+      inQty: it.inQty || "",
+      outQty: it.outQty || "",
+      sendHold: !!it.sendHold
+    }));
+    if (isActiveSession()) render();
+    return state.items.length;
+  },
+  getPaperScanSnapshot: () => {
+    const ps = state.paperScan;
+    if (!ps) return null;
+    return {
+      phase: ps.phase,
+      busy: !!ps.busy,
+      rowCount: (ps.rows || []).length,
+      rows: (ps.rows || []).map(r => ({ name: r.name, qty: r.qty })),
+      hasConfirmBtn: !!document.getElementById("paper-scan-confirm-accum")
+    };
+  },
   setLotNo: (n) => { saveLotNo(String(n || "").trim()); return state.lotNo; },
+  setDeliveryDate: (d) => { state.deliveryDate = String(d || "").trim(); return state.deliveryDate; },
   setNumpadOpen: (open) => { setNumpadOpen(open); if (isActiveSession()) render(); },
   setLotBasketDetailOpen: (open) => { state.lotBasketDetailOpen = !!open; if (isActiveSession()) render(); },
+  seedPaperScanReview: (customer, qtyByName) => {
+    ensureDemoMasterSeed();
+    selectCustomer(customer);
+    const map = qtyByName && typeof qtyByName === "object" ? qtyByName : {};
+    const rows = (state.items || []).map((it, i) => ({
+      name: it.name,
+      qty: map[it.name] != null ? String(map[it.name]) : String((i % 3) + 2),
+      raw: "fiction-e2e",
+      paperName: it.name
+    }));
+    state.paperScan = {
+      phase: "review",
+      busy: false,
+      progress: 1,
+      imageUrl: "",
+      camError: "",
+      rows,
+      tensuMeta: {
+        nameHits: rows.length,
+        paperRows: rows.map((r, row) => ({ row, paperName: r.name, qty: r.qty })),
+        paperQtyHits: rows.filter(r => r.qty).length,
+        unmatchedPaper: []
+      },
+      detectedCustomer: customer,
+      detectedGroup: "",
+      source: "scanner",
+      fileNameHint: "fiction-e2e.jpg"
+    };
+    state.numpadOpen = false;
+    setRightPaneMode("scan", false);
+    if (isActiveSession()) render();
+    return { customer: state.customer, rowCount: rows.length, lotNo: state.lotNo };
+  },
   seedLotBasketEntries: (lotNo, count) => {
     const lot = String(lotNo || state.lotNo || "1");
     const entries = [];
@@ -8989,6 +9247,7 @@ function renderTplLabTest() {
       <button type="button" class="btn" id="tpl-test-fiction" ${state.tplLab.testBusy ? "disabled" : ""}>架空の読み取り結果を入れる</button>
       <button type="button" class="master-add" id="tpl-test-run" ${state.tplLab.testBusy ? "disabled" : ""}>${state.tplLab.testBusy ? "読取中…" : "試験読み取り開始（画像OCR）"}</button>
       <button type="button" class="btn" id="tpl-test-apply-input" ${results && state.tplLab.selectedTemplateId ? "" : "disabled"}>訂正を確定→数量反映→入力へ</button>
+      <button type="button" class="btn btn-lot-accum" id="tpl-test-confirm-accum" ${results && state.tplLab.selectedTemplateId && state.lotNo ? "" : "disabled"} style="min-height:48px;font-weight:900">確定してロットに蓄積</button>
       <button type="button" class="btn" id="tpl-test-mark-verified" ${results && state.tplLab.selectedTemplateId ? "" : "disabled"}>読取検証済みにする</button>
     </div>
     <p class="sync-note" style="margin:0 0 10px">架空結果とOCR結果は同じ形です。点数は下で手訂正できます。色・寸法系／コードなしは未確定のまま送信しません（のれん備考はPC側で補完）。</p>
@@ -9794,6 +10053,50 @@ async function bindTplLabEvents() {
     render();
     toast(`数量を反映しました（確定 ${filled}／未確定保留 ${held}）。右の「ロットに蓄積」または個別「伝票を発行」へ`);
   };
+  const testConfirmAccum = document.getElementById("tpl-test-confirm-accum");
+  if (testConfirmAccum) testConfirmAccum.onclick = async () => {
+    if (_scanAccumBusy) return;
+    if (!state.tplLab.testConfirmMatch) return toast("客先一致の確認にチェックしてください", "error");
+    const tid = state.tplLab.selectedTemplateId;
+    if (!tid) return toast("テンプレートを選んでください", "error");
+    syncTplTestQtyInputs();
+    const tpl = await LedgerTemplateLab.getTemplate(tid);
+    if (!tpl) return toast("テンプレートがありません", "error");
+    if (!(state.tplLab.testResults && state.tplLab.testResults.length)) {
+      return toast("先に架空結果またはOCRを実行してください", "error");
+    }
+    const finishOk = (r) => {
+      toast(`ロット ${state.lotNo} に「${r.client}」を蓄積（確認済 ${r.confirmedCount}・未送信 ${r.confirmedPts}点）`);
+      render();
+    };
+    const first = confirmTplLabAndAccumulateToLot({ tpl, results: state.tplLab.testResults });
+    if (first.ok) {
+      finishOk(first);
+      return;
+    }
+    if (first.busy) return;
+    if (first.needChoice) {
+      if (confirm(`${first.reason}（${first.existingCount}件）。訂正として置き換えますか？`)) {
+        const r = confirmTplLabAndAccumulateToLot({ tpl, results: state.tplLab.testResults, mode: "replace" });
+        if (r.ok) finishOk(r);
+        else toast(r.reason || "蓄積に失敗", "error");
+        render();
+        return;
+      }
+      if (confirm("別紙として追加しますか？")) {
+        const r = confirmTplLabAndAccumulateToLot({ tpl, results: state.tplLab.testResults, mode: "extra" });
+        if (r.ok) finishOk(r);
+        else toast(r.reason || "蓄積に失敗", "error");
+        render();
+        return;
+      }
+      toast("蓄積をキャンセルしました");
+      render();
+      return;
+    }
+    toast(first.reason || "蓄積できません", "error");
+    render();
+  };
   const testMark = document.getElementById("tpl-test-mark-verified");
   if (testMark) testMark.onclick = async () => {
     const tid = state.tplLab.selectedTemplateId;
@@ -10587,6 +10890,8 @@ function render() {
       });
       applyPaperScanToItems();
     };
+    const confirmAccum = document.getElementById("paper-scan-confirm-accum");
+    if (confirmAccum) confirmAccum.onclick = () => { handleConfirmPaperScanAccumulateClick(); };
     const rot180 = document.getElementById("paper-scan-rotate-180");
     if (rot180) rot180.onclick = () => rotateScannerImage180AndRetry();
     const applyRawVerify = document.getElementById("paper-scan-apply-raw-verify");
