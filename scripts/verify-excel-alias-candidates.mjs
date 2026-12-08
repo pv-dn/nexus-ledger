@@ -1,6 +1,6 @@
 /**
- * 客先候補スコアの回帰（ブラウザ外の軽量チェック）。
- * scoreCustomerNameMatch と同等の簡易版で、閾値ロジックだけ検証する。
+ * 客先候補スコアの回帰（ブラウザ外）。
+ * Phase1: includes即96廃止・短名・チェーン・学校・ページ印。
  */
 function normKey(s) {
   return String(s || "")
@@ -12,47 +12,82 @@ function normKey(s) {
     .toLowerCase();
 }
 
-function levenshteinRatio(a, b) {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  const m = a.length;
-  const n = b.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-    }
+function parseCustomerPageLabel(text) {
+  const original = String(text || "").trim();
+  if (!original) {
+    return { original: "", baseName: "", pageIndex: 1, pageCount: 1, sheetKey: "1", hasPageMark: false };
   }
-  return 1 - dp[m][n] / Math.max(m, n);
+  const nfkc = original.normalize("NFKC");
+  const re = /[\s　]*[（(]?\s*([0-9]{1,2})\s*[\/／\-－]\s*([0-9]{1,2})\s*[)）]?\s*$/;
+  const m = nfkc.match(re);
+  if (!m) {
+    return { original, baseName: original, pageIndex: 1, pageCount: 1, sheetKey: "1", hasPageMark: false };
+  }
+  const pageIndex = Math.max(1, parseInt(m[1], 10) || 1);
+  const pageCount = Math.max(pageIndex, parseInt(m[2], 10) || pageIndex);
+  const rawTail = original.match(/[\s　]*[（(]?\s*[0-9０-９]{1,2}\s*[\/／\-－]\s*[0-9０-９]{1,2}\s*[)）]?\s*$/);
+  const baseName = rawTail ? original.slice(0, rawTail.index).trim() : nfkc.slice(0, m.index).trim();
+  return {
+    original,
+    baseName: baseName || original,
+    pageIndex,
+    pageCount,
+    sheetKey: `${pageIndex}/${pageCount}`,
+    hasPageMark: true
+  };
+}
+
+function customerRestHasDiscriminator(rest) {
+  const r = String(rest || "").normalize("NFKC").replace(/[\s　]+/g, "");
+  if (!r) return false;
+  if (/店|館|支店|本店|別館|小学|中学|高等|大学|ホテル|旅館|リゾート/.test(r)) return true;
+  const meaningful = r.replace(/[0-9０-９\-_/／・･.．。,，、()（）【】\[\]]+/g, "");
+  return meaningful.length >= 2;
 }
 
 function score(aRaw, bRaw) {
-  const a = normKey(aRaw);
-  const b = normKey(bRaw);
+  const aPage = parseCustomerPageLabel(aRaw);
+  const bPage = parseCustomerPageLabel(bRaw);
+  const a = normKey(aPage.baseName);
+  const b = normKey(bPage.baseName);
   if (!a || !b) return 0;
   if (a === b) return 100;
-  if (a.includes(b) || b.includes(a)) return 96;
-  return Math.min(100, Math.round(levenshteinRatio(a, b) * 100));
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (longer.includes(shorter) && shorter.length >= 4) {
+    const rest = longer.split(shorter).join("");
+    if (!customerRestHasDiscriminator(rest)) return 92;
+    return Math.min(68, Math.round((shorter.length / longer.length) * 80));
+  }
+  if (shorter.length < 4 && longer.includes(shorter)) return 40;
+  return 60;
 }
 
-const CLEAR = 88;
-const GAP = 10;
+const CLEAR = 100;
 const SHOW = 55;
 
 function suggest(raw, names) {
+  const page = parseCustomerPageLabel(raw);
   const scored = names.map(name => ({ name, score: score(raw, name) }))
     .filter(x => x.score >= SHOW)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "ja"));
   const top = scored[0] || null;
   const second = scored[1] || null;
-  const clear = !!(top && top.score >= CLEAR && (!second || top.score - second.score >= GAP));
-  return { top, clear, ambiguous: !!(top && second && top.score - second.score < GAP && second.score >= SHOW) };
+  const clear = !!(top && top.score >= CLEAR && normKey(page.baseName) === normKey(top.name));
+  return { top, clear, ambiguous: !!(top && !clear), page };
 }
 
-const masters = ["九州大森ホテル", "九州大森リゾート", "東京ステーション", "サンプル旅館A"];
+const masters = [
+  "九州大森ホテル",
+  "九州大森リゾート",
+  "さくらホテル本店",
+  "さくらホテル別館",
+  "第一小学校",
+  "第二小学校",
+  "学",
+  "東京ステーション",
+  "サンプル旅館A"
+];
 
 let failed = 0;
 function assert(cond, msg) {
@@ -73,13 +108,35 @@ function assert(cond, msg) {
   assert(s.clear && s.top.name === "九州大森ホテル", "空白差は正規化で一括確定向け");
 }
 {
+  const s = suggest("さくらホテル本店1/2", masters);
+  assert(s.clear && s.top.name === "さくらホテル本店", "ページ印除去後の一致は一括確定向け");
+  assert(s.page.sheetKey === "1/2", "ページ情報は保持");
+}
+{
   const s = suggest("九州大森", masters);
   assert(s.top, "部分一致は候補あり");
-  assert(s.ambiguous || !s.clear, "近い候補が複数なら曖昧扱い（自動確定しない）");
+  assert(!s.clear, "部分一致は事前選択しない");
+}
+{
+  const s = suggest("さくらホテル本店", masters);
+  assert(!s.clear || s.top.name === "さくらホテル本店", "本店は本店へ");
+  const branch = suggest("さくらホテル別館", masters);
+  assert(branch.clear && branch.top.name === "さくらホテル別館", "別館は別館へ完全一致");
+}
+{
+  const s = suggest("第一小学校", ["第一小学校", "第二小学校"]);
+  assert(s.clear && s.top.name === "第一小学校", "学校は完全一致のみクリア");
+  const fuzzy = suggest("小学校", ["第一小学校", "第二小学校"]);
+  assert(!fuzzy.clear, "校種だけは事前選択しない");
+}
+{
+  const s = suggest("サンプル小学校A", ["学", "サンプル小学校A"]);
+  assert(!(s.clear && s.top.name === "学"), "一文字マスタを有力にしない");
+  assert(!s.clear || s.top.name === "サンプル小学校A", "正式名があればそちら");
 }
 {
   const s = suggest("存在しない架空店名XYZ", masters);
-  assert(!s.clear && (!s.top || s.top.score < CLEAR), "無関係名は一括確定にしない");
+  assert(!s.clear, "無関係名は一括確定にしない");
 }
 
 if (failed) {

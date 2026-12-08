@@ -57,11 +57,17 @@ run("boot-parse (module script)", ["scripts/verify-boot-parse.mjs"]);
   "sw.js",
   "ledger-excel-analyze.js",
   "ledger-template-lab.js",
+  "ledger-integrity.js",
   "paper-scanner.js",
   "paper-warp.js"
 ].forEach(checkFile);
 
 run("boot-smoke (input screen)", ["scripts/verify-boot-smoke.mjs"]);
+
+run("phase01 page-safe + alias", ["scripts/verify-phase01-page-safe.mjs"]);
+run("excel alias candidates", ["scripts/verify-excel-alias-candidates.mjs"]);
+run("phase02 workbench smoke", ["scripts/verify-phase02-workbench.mjs"]);
+run("phase-i integrity smoke", ["scripts/verify-phase-i-integrity.mjs"]);
 
 if (process.env.PREDEPLOY_CORE === "1") {
   run("tpl-backup regression", ["scripts/verify-tpl-backup.mjs"]);

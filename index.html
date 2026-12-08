@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
@@ -338,6 +338,25 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .master-subtab[data-master-section="groups"]{background:#f3eef8;border-color:#c9b8de;color:#4a3a62}
 .master-subtab[data-master-section="items"]{background:#eef8f1;border-color:#9ecbb0;color:#1a4a32}
 .master-subtab[data-master-section="templates"]{background:#fff8e8;border-color:#e0c98a;color:#5a4a20}
+.master-subtab[data-master-section="integrity"]{background:#eef6f3;border-color:#9ecbb8;color:#1a4a3a}
+.integ-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid transparent;cursor:pointer;vertical-align:middle;line-height:1.4;white-space:nowrap}
+.integ-badge:hover{filter:brightness(.96);outline:2px solid rgba(0,0,0,.08)}
+.integ-badge-sm{font-size:10px;padding:1px 6px}
+.integ-meta-line{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
+.integ-panel{border:1px solid #c5d6e4;border-radius:12px;padding:12px;background:#f8fbfd;margin-bottom:12px}
+.integ-panel h3{margin:0 0 8px;font-size:15px}
+.integ-issue-card{border:1px solid #d5e0ea;border-radius:10px;padding:10px;background:#fff;margin-bottom:8px}
+.integ-issue-card .iss-id{font-size:10px;color:#7a8a9a;font-family:ui-monospace,monospace}
+.integ-stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin:8px 0 12px}
+.integ-stat{background:#fff;border:1px solid #d5e0ea;border-radius:10px;padding:8px 10px}
+.integ-stat .n{font-size:20px;font-weight:800;line-height:1.2}
+.integ-stat .l{font-size:11px;color:#5a7a90}
+.integ-survey-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;padding:8px;border-bottom:1px solid #e4edf4}
+@media print{
+  body *{visibility:hidden}
+  #integ-print-root,#integ-print-root *{visibility:visible}
+  #integ-print-root{position:absolute;left:0;top:0;width:100%}
+}
 .master-subtab.active{background:#1a1a2e !important;color:#e8d5b7 !important;border-color:#1a1a2e !important}
 .tpl-lab-banner{background:#fff3cd;border:1px solid #f0c36d;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.5;color:#5a4a20;margin:0 0 12px}
 .tpl-lab-banner strong{color:#8a5a00}
@@ -412,6 +431,7 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 <script src="./paper-scanner.js"></script>
 <script src="./ledger-template-lab.js"></script>
 <script src="./ledger-excel-analyze.js"></script>
+<script src="./ledger-integrity.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, collection, addDoc, query, orderBy, limit, getDocs, where, deleteDoc } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
@@ -617,9 +637,14 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261207-v134-scan-wait";
-/** 正常動作確認済みの復旧基準（v133 スキャン確認→ロット蓄積） */
-const RECOVERY_BASELINE = { build: "20261207-v133-scan-accum", commit: "f637ef8" };
+const APP_BUILD = "20261208-v137-phase-i-integrity";
+/** 復旧基準: v135 Phase0+1（デモ分離・客先×ページ・照合安全化） */
+const RECOVERY_BASELINE = { build: "20261208-v135-phase01-page-safe", note: "Phase2作業台前の復旧基準" };
+const TPL_HOLD_KEY = IS_DEMO ? "lg_tpl_hold_queue_demo_v1" : "lg_tpl_hold_queue_v1";
+/** テンプレIndexedDB・Excelエイリアスをデモと分離（本番は触らず、デモへ複製しない） */
+if (window.LedgerTemplateLab && typeof LedgerTemplateLab.configureStorage === "function") {
+  LedgerTemplateLab.configureStorage({ demo: IS_DEMO });
+}
 /**
  * タブレット正本の仮設計基準。実機 viewport / DPR 判明後はここ（と docs/tablet-design-baseline.md）だけ直す。
  * provisional: true のあいだは購入判断用の仮値。
@@ -2669,6 +2694,13 @@ state = {
   masterItemCols: loadMasterItemCols(),
   masterItemZoom: loadMasterItemZoom(),
   masterForm: null,
+  /** 整合性 Phase I（端末メタのみ・マスタ非書込） */
+  integrity: {
+    snap: null,
+    detailCustomerKey: null,
+    ticketFilter: { groupName: "", customerName: "", openOnly: true },
+    busy: false
+  },
   /** 台帳テンプレ Lab（端末内のみ・本番保存なし） */
   tplLab: {
     view: "list", // list | edit | test | excel
@@ -3132,12 +3164,53 @@ function extractCustomerTokens(s) {
   }
   return [...out];
 }
+function parseCustomerPageLabel(text) {
+  if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.parseCustomerPageLabel) {
+    return LedgerExcelAnalyze.parseCustomerPageLabel(text);
+  }
+  const original = String(text || "").trim();
+  return {
+    original,
+    baseName: original,
+    pageIndex: 1,
+    pageCount: 1,
+    sheetKey: "1",
+    hasPageMark: false
+  };
+}
+
+/** 店舗・校種など、残りに識別差があるか（includes 誤爆防止） */
+function customerRestHasDiscriminator(rest) {
+  const r = String(rest || "").normalize("NFKC").replace(/[\s　]+/g, "");
+  if (!r) return false;
+  if (/店|館|支店|本店|別館|出張所|工場|営業所|小学|中学|高等|大学|学園|病院|ホテル|旅館|リゾート|センター/.test(r)) {
+    return true;
+  }
+  // 漢字・かな・英数字が2文字以上残る＝別店舗の可能性
+  const meaningful = r.replace(/[0-9０-９\-_/／・･.．。,，、()（）【】\[\]]+/g, "");
+  return meaningful.length >= 2;
+}
+
 function scoreCustomerNameMatch(ocrText, customerName) {
-  const a = normalizeCustomerMatchKey(ocrText);
-  const b = normalizeCustomerMatchKey(customerName);
+  // ページ印は照合用に除去（元テキストは呼び出し側で保持）
+  const aPage = parseCustomerPageLabel(ocrText);
+  const bPage = parseCustomerPageLabel(customerName);
+  const a = normalizeCustomerMatchKey(aPage.baseName);
+  const b = normalizeCustomerMatchKey(bPage.baseName);
   if (!a || !b) return 0;
   if (a === b) return 100;
-  if (a.includes(b) || b.includes(a)) return 96;
+
+  // includes 即96は廃止。短い名称の誤爆を防ぐ
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (longer.includes(shorter) && shorter.length >= EXCEL_ALIAS_MIN_CONTAIN_LEN) {
+    const rest = longer.split(shorter).join("");
+    if (!customerRestHasDiscriminator(rest)) {
+      return 92;
+    }
+    // 差分に店舗・校種などがある → 有力にしない
+    return Math.min(68, Math.round((shorter.length / longer.length) * 80));
+  }
 
   // 客先名の文字がOCR内に順番どおりどれだけ現れるか
   let bi = 0;
@@ -3147,7 +3220,7 @@ function scoreCustomerNameMatch(ocrText, customerName) {
   const seqRatio = bi / b.length;
 
   // 意味のある塊（九州 / 大森 / LIVE など）がOCRに含まれるか
-  const tokens = extractCustomerTokens(customerName);
+  const tokens = extractCustomerTokens(bPage.baseName || customerName);
   let tokHit = 0;
   let tokW = 0;
   for (const t of tokens) {
@@ -3176,13 +3249,18 @@ function scoreCustomerNameMatch(ocrText, customerName) {
   for (const x of ga) if (gb.has(x)) hit += 1;
   const big = hit / (ga.size + gb.size - hit || 1);
 
-  return Math.min(100, Math.round(Math.max(
+  // 共通トークンだけ（小学校など）で高得点にしないよう上限
+  let score = Math.max(
     seqRatio * 100,
     tokRatio * 100,
     lcs * 100,
     lev * 100,
     big * 90
-  )));
+  );
+  if (tokRatio >= 0.5 && lev < 0.85 && a !== b) {
+    score = Math.min(score, 78);
+  }
+  return Math.min(100, Math.round(score));
 }
 /** 紙OCRのゴミ（列見出しなど）を除く */
 function cleanPaperCustomerOcrText(s) {
@@ -8042,7 +8120,7 @@ function renderTplLabList() {
         <div class="master-row-title">${esc(t.customerLabel || t.customerId || "(客先未設定)")}
           <span style="font-size:11px;font-weight:700;margin-left:8px;padding:2px 8px;border-radius:999px;background:${t.labMeta && t.labMeta.readVerifiedAt ? "#e7f6ed" : "#eef3f8"};color:${t.labMeta && t.labMeta.readVerifiedAt ? "#1b7a3d" : "#3a5a78"}">${esc(tplLabStatusLabel(t))}</span>
         </div>
-        <div class="master-row-meta">${esc(t.templateId)} · 行 ${(t.rows || []).filter(r => r.enabled).length} · 更新 ${esc((t.updatedAt || "").slice(0, 19).replace("T", " "))}</div>
+        <div class="master-row-meta">${esc(t.templateId)}${(t.page && t.page.sheetKey && t.page.sheetKey !== "1") || (t.page && t.page.hasPageMark) ? ` · ページ ${esc(String(t.page.sheetKey || ""))}` : ""} · 行 ${(t.rows || []).filter(r => r.enabled).length} · ${t.labMeta && t.labMeta.readVerifiedAt ? "読取検証済" : (t.labMeta && t.labMeta.registeredAt ? "登録済（未検証）" : "登録")} · 更新 ${esc((t.updatedAt || "").slice(0, 19).replace("T", " "))}</div>
       </div>
       <div class="master-row-actions">
         <button type="button" class="master-btn master-btn-edit" data-tpl-edit="${esc(t.templateId)}">編集</button>
@@ -8054,7 +8132,7 @@ function renderTplLabList() {
   return `
     <p class="sync-note" style="margin:0 0 10px">PCでの登録を想定。Excelから登録可能な客先をまとめて登録 → 試験読取で確認。実客先データは外部に送りません。</p>
     <div class="master-toolbar-actions" style="flex-wrap:wrap;gap:8px">
-      <button type="button" class="master-add" id="tpl-excel-open">Excelから登録</button>
+      <button type="button" class="master-add" id="tpl-excel-open">Excelを読み込んで登録作業台を開く</button>
       <button type="button" class="master-add" id="tpl-new">＋ 個別登録</button>
       <button type="button" class="btn" id="tpl-pack-export">一括バックアップ（移行用）</button>
       <button type="button" class="btn" id="tpl-pack-import">一括復元（既存保護）</button>
@@ -8063,18 +8141,20 @@ function renderTplLabList() {
       <input type="file" id="tpl-import-file" accept="application/json,.json" hidden>
       <input type="file" id="tpl-pack-import-file" accept="application/json,.json" hidden>
     </div>
-    <p class="sync-note" style="margin:8px 0 0">一括バックアップにはテンプレート・読取検証・客先／品目エイリアス・グローバル辞書・共通レイアウトIDを含めます。復元は既存を上書きせず不足分だけ追加し、R・色・寸法ルールで不正エイリアスを除外します。</p>
+    <p class="sync-note" style="margin:8px 0 0">一括バックアップにはテンプレート（客先×ページ）・登録済／読取検証・客先／品目エイリアス・グローバル辞書・共通レイアウトIDを含めます。復元は既存の同一客先×ページを上書きせず不足分だけ追加します。デモと本番の保存領域は分離されています（互いを削除・複製しません）。</p>
     <div class="master-list" style="margin-top:12px">${rows || `<div class="empty" style="padding:24px">テンプレートがありません</div>`}</div>`;
 }
 
-const EXCEL_CUSTOMER_ALIAS_KEY = "lg_excel_customer_aliases_v1";
-const EXCEL_ITEM_ALIAS_KEY = "lg_excel_item_aliases_v1";
+/** デモは別名キー。本番エイリアスは読まない・コピーしない */
+const EXCEL_CUSTOMER_ALIAS_KEY = IS_DEMO ? "lg_excel_customer_aliases_demo_v1" : "lg_excel_customer_aliases_v1";
+const EXCEL_ITEM_ALIAS_KEY = IS_DEMO ? "lg_excel_item_aliases_demo_v1" : "lg_excel_item_aliases_v1";
 /** Excel表記→マスタ品目。客先への適用は条件付きのみ */
-const EXCEL_ITEM_GLOBAL_ALIAS_KEY = "lg_excel_item_global_aliases_v1";
-/** 一括確定の自動チェック用。記憶は確定ボタンまでしない */
-const EXCEL_ALIAS_CLEAR_SCORE = 88;
+const EXCEL_ITEM_GLOBAL_ALIAS_KEY = IS_DEMO ? "lg_excel_item_global_aliases_demo_v1" : "lg_excel_item_global_aliases_v1";
+/** 一括確定は正規化完全一致（ページ印除去後）のみ。曖昧は事前選択しない */
+const EXCEL_ALIAS_CLEAR_SCORE = 100;
 const EXCEL_ALIAS_CLEAR_GAP = 10;
 const EXCEL_ALIAS_SHOW_MIN = 55;
+const EXCEL_ALIAS_MIN_CONTAIN_LEN = 4;
 /** 品目は類似度だけでは自動確定しない。候補提示の下限のみ */
 const EXCEL_ITEM_CAND_MIN = 72;
 const EXCEL_ITEM_CLEAR_SCORE = 96;
@@ -8201,11 +8281,14 @@ async function buildLedgerMigrationPack() {
   const itemAliases = loadExcelItemAliases();
   const globalAliases = loadExcelItemGlobalAliases();
   const verified = templates.filter(b => b && b.template && b.template.labMeta && b.template.labMeta.readVerifiedAt).length;
+  const registered = templates.filter(b => b && b.template && b.template.labMeta && (b.template.labMeta.registeredAt || b.template.labMeta.source)).length;
   return {
     format: MIGRATION_PACK_FORMAT,
     formatVersion: MIGRATION_PACK_VERSION,
     exportedAt: new Date().toISOString(),
     appBuild: APP_BUILD,
+    storageScope: (window.LedgerTemplateLab && LedgerTemplateLab.getStorageScope && LedgerTemplateLab.getStorageScope()) || (IS_DEMO ? "demo" : "prod"),
+    dbName: (window.LedgerTemplateLab && LedgerTemplateLab.getDbName && LedgerTemplateLab.getDbName()) || "",
     sharedLayout: {
       layoutId: LedgerTemplateLab.SHARED_LAYOUT_ID,
       note: "幾何は各テンプレートの regions/body に保存。共通IDはこの値。"
@@ -8216,10 +8299,17 @@ async function buildLedgerMigrationPack() {
       itemGlobal: globalAliases
     },
     templates,
+    integrity: window.LedgerIntegrity
+      ? LedgerIntegrity.loadStore(IS_DEMO)
+      : null,
+    holdQueue: (() => {
+      try { return JSON.parse(localStorage.getItem(TPL_HOLD_KEY) || "null"); } catch { return null; }
+    })(),
     verification: {
       templatesTotal: templates.length,
-      templatesVerified: verified,
-      note: "読取検証済フラグは各 template.labMeta.readVerifiedAt"
+      templatesRegistered: registered,
+      templatesReadVerified: verified,
+      note: "登録済=labMeta.registeredAt／読取検証済=labMeta.readVerifiedAt／整合性メタはマスタ非書込・パック同梱"
     }
   };
 }
@@ -8239,6 +8329,7 @@ async function restoreLedgerMigrationPack(pack, opts) {
 
   const tplResult = await LedgerTemplateLab.importBundles(pack.templates || [], {
     mode: tplMode,
+    protectByCustomerSheet: !replaceTemplates,
     protectByCustomer: !replaceTemplates
   });
 
@@ -8255,7 +8346,28 @@ async function restoreLedgerMigrationPack(pack, opts) {
   saveExcelItemGlobalAliases(globMerge.map);
   saveExcelItemAliases(itemMerge.map);
 
+  let integrityMerged = null;
+  if (window.LedgerIntegrity && pack.integrity) {
+    const cur = LedgerIntegrity.loadStore(IS_DEMO);
+    integrityMerged = LedgerIntegrity.mergeStoreProtect(cur, pack.integrity);
+    LedgerIntegrity.saveStore(IS_DEMO, integrityMerged);
+  }
+
+  if (pack.holdQueue && pack.holdQueue.items) {
+    try {
+      const curHold = JSON.parse(localStorage.getItem(TPL_HOLD_KEY) || "{}") || {};
+      const curItems = Array.isArray(curHold.items) ? curHold.items : [];
+      const seen = new Set(curItems.map(x => x && x.id).filter(Boolean));
+      const add = (pack.holdQueue.items || []).filter(x => x && x.id && !seen.has(x.id));
+      localStorage.setItem(TPL_HOLD_KEY, JSON.stringify({
+        version: 1,
+        items: curItems.concat(add)
+      }));
+    } catch (e) { console.warn(e); }
+  }
+
   await refreshTplLabList();
+  try { await refreshIntegritySnapshot(); } catch (e) { console.warn(e); }
 
   return {
     templates: tplResult,
@@ -8264,6 +8376,9 @@ async function restoreLedgerMigrationPack(pack, opts) {
       itemGlobal: { ...globMerge, droppedInvalid: globSan.dropped },
       itemByCustomer: { ...itemMerge, droppedInvalid: itemSan.dropped, keptValid: itemSan.kept }
     },
+    integrity: integrityMerged
+      ? { issues: Object.keys(integrityMerged.issues || {}).length, targets: (integrityMerged.survey && integrityMerged.survey.targets || []).length }
+      : null,
     sharedLayoutId: (pack.sharedLayout && pack.sharedLayout.layoutId) || LedgerTemplateLab.SHARED_LAYOUT_ID,
     verification: pack.verification || null
   };
@@ -8780,8 +8895,9 @@ function excelNormKey(s) {
   if (window.LedgerExcelAnalyze && LedgerExcelAnalyze.normKey) return LedgerExcelAnalyze.normKey(s);
   return String(s || "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 }
-/** Excel表記 → マスタ候補（スコア順）。曖昧一致は提示のみ */
+/** Excel表記 → マスタ候補（スコア順）。有力プリチェックは正規化完全一致のみ */
 function suggestExcelCustomerCandidates(raw, customers) {
+  const page = parseCustomerPageLabel(raw);
   const list = (customers || []).map(c => c && c.name).filter(Boolean);
   const scored = list.map(name => ({
     name,
@@ -8790,13 +8906,15 @@ function suggestExcelCustomerCandidates(raw, customers) {
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "ja"));
   const top = scored[0] || null;
   const second = scored[1] || null;
+  // ページ印除去＋正規化後の完全一致だけを一括確定向けにする（曖昧は事前選択しない）
   const clear = !!(top && top.score >= EXCEL_ALIAS_CLEAR_SCORE
-    && (!second || (top.score - second.score) >= EXCEL_ALIAS_CLEAR_GAP));
+    && excelNormKey(page.baseName) === excelNormKey(top.name));
   return {
     candidates: scored.slice(0, 8),
     top,
     clear,
-    ambiguous: !!(top && second && (top.score - second.score) < EXCEL_ALIAS_CLEAR_GAP && second.score >= EXCEL_ALIAS_SHOW_MIN)
+    ambiguous: !!(top && !clear && second && (top.score - second.score) < EXCEL_ALIAS_CLEAR_GAP && second.score >= EXCEL_ALIAS_SHOW_MIN),
+    page
   };
 }
 /** 未照合の Excel 客先名だけ（照合済みは除外）。raw ごとに1行 */
@@ -8810,13 +8928,17 @@ function buildExcelCustomerReviewQueue(result, customers) {
         if (b.customerMatched) return;
         const raw = String(b.customerNameRaw || "").trim();
         if (!raw) return;
-        const key = excelNormKey(raw);
+        const page = parseCustomerPageLabel(raw);
+        // エイリアス記憶はベース名キー（ページ差は別テンプレ、名称対応は共有）
+        const key = excelNormKey(page.baseName || raw);
         if (!key || seen.has(key)) return;
         seen.add(key);
         const sug = suggestExcelCustomerCandidates(raw, customers);
         rows.push({
           key,
           raw,
+          baseName: page.baseName || raw,
+          sheetKey: page.sheetKey || b.sheetKey || "1",
           fi, si, bi,
           candidates: sug.candidates,
           top: sug.top,
@@ -8858,20 +8980,22 @@ function excelCustomerSelectOptions(candidates, preferred, allCustomers) {
 }
 
 function collectAutoRegistrableBlocks(result) {
-  const byCust = new Map();
+  // 客先×ページ単位（同一客先の別ページを落とさない）
+  const bySheet = new Map();
   ((result && result.files) || []).forEach(f => {
     (f.sheets || []).forEach(sh => {
       (sh.blocks || []).forEach(b => {
         if (!b || b.registrationStatus !== "autoRegistrable") return;
         if (!b.customerId || !b.customerMatched) return;
         if (!b.itemsFullyMatchedCustomer) return;
-        const id = String(b.customerId);
-        if (byCust.has(id)) return;
-        byCust.set(id, b);
+        const sk = String(b.sheetKey || parseCustomerPageLabel(b.customerNameRaw || "").sheetKey || "1");
+        const id = `${String(b.customerId)}\t${sk}`;
+        if (bySheet.has(id)) return;
+        bySheet.set(id, b);
       });
     });
   });
-  return [...byCust.values()];
+  return [...bySheet.values()];
 }
 
 function excelTplGetItemsForCustomer(nameOrId) {
@@ -8919,11 +9043,25 @@ function buildTemplateFromExcelBlock(block) {
   const Lab = window.LedgerTemplateLab;
   const draft = Lab.defaultFromPaperForm(PAPER_FORM);
   const rows = buildTplRowsFromExcelBlock(block);
+  const page = parseCustomerPageLabel(block.customerNameRaw || "");
+  const pageIndex = Number(block.pageIndex) || page.pageIndex || 1;
+  const pageCount = Number(block.pageCount) || page.pageCount || 1;
+  const sheetKey = String(block.sheetKey || page.sheetKey || "1");
+  const hasPageMark = !!(block.hasPageMark || page.hasPageMark);
   draft.customerId = String(block.customerId);
   draft.customerLabel = String(block.customerName || "");
   draft.blankImageId = "";
   draft.layoutId = Lab.SHARED_LAYOUT_ID;
   draft.layoutFingerprint = block.layoutFingerprint || null;
+  draft.page = {
+    ...draft.page,
+    pageIndex,
+    pageCount,
+    sheetKey,
+    hasPageMark,
+    customerNameRaw: String(block.customerNameRaw || ""),
+    customerNameBase: String(block.customerNameBase || page.baseName || block.customerName || "")
+  };
   draft.body.rowCount = Math.max(rows.length, 1);
   draft.rows = rows;
   Lab.ensureRows(draft);
@@ -8943,10 +9081,11 @@ function buildTemplateFromExcelBlock(block) {
   draft.detection = { source: "auto", confidence: 1 };
   draft.labMeta = {
     source: "excel-bulk",
-    contentKey: Lab.contentKeyFromParts(draft.customerId, draft.layoutFingerprint, draft.rows),
-    readVerifiedAt: null
+    contentKey: Lab.contentKeyFromParts(draft.customerId, draft.layoutFingerprint, draft.rows, sheetKey),
+    readVerifiedAt: null,
+    registeredAt: null
   };
-  draft.notes = "excel-bulk";
+  draft.notes = hasPageMark ? `excel-bulk page ${sheetKey}` : "excel-bulk";
   return draft;
 }
 
@@ -8964,8 +9103,11 @@ async function upsertTemplatesFromAutoRegistrable(result) {
   const summary = { created: 0, updated: 0, unchanged: 0, protectedSkip: 0, total: blocks.length };
   for (const block of blocks) {
     const draft = buildTemplateFromExcelBlock(block);
-    const existing = await Lab.findByCustomerId(draft.customerId);
+    const sheetKey = Lab.sheetKeyOf(draft);
+    // 同一客先の別ページは別テンプレ。同じ sheetKey のみ更新対象
+    const existing = await Lab.findByCustomerSheet(draft.customerId, sheetKey);
     if (!existing) {
+      draft.labMeta.registeredAt = new Date().toISOString();
       await Lab.putTemplate(draft);
       summary.created += 1;
       continue;
@@ -8984,329 +9126,453 @@ async function upsertTemplatesFromAutoRegistrable(result) {
     existing.customerLabel = draft.customerLabel;
     existing.layoutId = existing.layoutId || Lab.SHARED_LAYOUT_ID;
     existing.layoutFingerprint = draft.layoutFingerprint;
+    existing.page = { ...existing.page, ...draft.page };
     existing.body = { ...existing.body, rowCount: draft.body.rowCount };
     existing.rows = draft.rows;
     existing.detection = draft.detection;
     existing.labMeta = {
       source: "excel-bulk",
       contentKey: nextKey,
-      readVerifiedAt: null
+      readVerifiedAt: existing.labMeta && existing.labMeta.readVerifiedAt || null,
+      registeredAt: (existing.labMeta && existing.labMeta.registeredAt) || new Date().toISOString()
     };
-    existing.notes = existing.notes || "excel-bulk";
+    existing.notes = existing.notes || draft.notes || "excel-bulk";
     await Lab.putTemplate(existing);
     summary.updated += 1;
   }
   return summary;
 }
 
+/* ========== Phase2 登録作業台 ========== */
+function loadTplHoldQueue() {
+  try {
+    const d = JSON.parse(localStorage.getItem(TPL_HOLD_KEY) || "{}") || {};
+    if (!Array.isArray(d.items)) d.items = [];
+    d.version = 1;
+    return d;
+  } catch {
+    return { version: 1, items: [] };
+  }
+}
+function saveTplHoldQueue(q) {
+  try {
+    localStorage.setItem(TPL_HOLD_KEY, JSON.stringify(q || { version: 1, items: [] }));
+  } catch (e) {
+    toast("保留の保存に失敗しました（容量不足の可能性）", "error");
+  }
+}
+function tplHoldId() {
+  return "hold_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+}
+
+/** 判定コード → 人が読む確認内容（推測を断定しない） */
+function describeTplIssue(issue) {
+  const kind = issue && issue.kind;
+  const excel = issue.excelName || issue.customerNameRaw || "";
+  const master = issue.masterName || "";
+  if (kind === "customer_mismatch") {
+    return {
+      title: "客先名が一致していません",
+      why: `Excelの名称「${excel}」とマスタ上の名称が同じ客先として確定できていません。`,
+      ask: master
+        ? `この2つは同じ客先ですか？\n・Excel: ${excel}\n・マスタ候補: ${master}`
+        : `Excelの「${excel}」は、マスタのどの客先と同じですか？（別の名称で登録されていないかも確認）`,
+      nextOk: "「同じ客先です」を選ぶと紐づけを覚え、自動で再解析します。",
+      blocker: true
+    };
+  }
+  if (kind === "customer_not_found") {
+    return {
+      title: "マスタに同じ客先が見つかりません",
+      why: excel
+        ? `Excelに「${excel}」とありますが、マスタの客先名と一致しませんでした。`
+        : "Excelの客先名欄から読み取れる名称がありませんでした。",
+      ask: "現在も取引のある客先ですか？　別の名称でマスタに登録されていませんか？",
+      nextOk: "マスタ側の正式名が分かったら「同じ客先です」で紐づけてください。分からなければ保留できます。",
+      blocker: true
+    };
+  }
+  if (kind === "customer_ambiguous") {
+    return {
+      title: "客先名の候補が複数あります",
+      why: `「${excel}」に近いマスタ客先が複数あり、自動では決められません。`,
+      ask: "正しいマスタ客先はどれですか？",
+      nextOk: "一覧から選んで「同じ客先です」とすると記憶し、再解析します。",
+      blocker: true
+    };
+  }
+  if (kind === "tensu_missing") {
+    return {
+      title: "点数欄が見つかりません",
+      why: "手書き数量を入れる列（点数）をExcelの見出しから検出できませんでした。",
+      ask: "手書きの数量を記入する欄はどこですか？（洗い・仕上げ・包装の列は読み取りません）",
+      nextOk: "Excelの点数見出しを直してから、もう一度ファイルを読み込んでください。",
+      blocker: true
+    };
+  }
+  if (kind === "item_name_diff") {
+    return {
+      title: "品目名の表記が違います",
+      why: `Excelの「${excel}」とマスタの「${master || "（候補）"}」は表記が異なります（自動では同一と断定していません）。`,
+      ask: "この2つの品名は同じ品物ですか？",
+      nextOk: "同じなら「同じ品物です」で覚えます（R・色・寸法が違う場合は覚えません）。",
+      blocker: true
+    };
+  }
+  if (kind === "item_not_in_customer") {
+    return {
+      title: "この客先の品目マスタにありません",
+      why: `「${excel}」は全体の品目にはありますが、この客先の品目一覧にはありません。`,
+      ask: "この客先で現在も取り扱っている品目ですか？　客先別品目マスタへの登録漏れではありませんか？",
+      nextOk: "マスタへ品目を追加したあと、Excelを再読込してください（アプリはマスタを書き換えません）。",
+      blocker: true
+    };
+  }
+  if (kind === "item_not_in_global") {
+    return {
+      title: "品目マスタに見つかりません",
+      why: `「${excel}」に一致する品目がマスタにありません。`,
+      ask: "この品目は現在も使っていますか？　別の正式名称でマスタ登録されていませんか？",
+      nextOk: "正式名が分かれば「同じ品物です」で紐づけ、またはマスタ登録後に再読込してください。",
+      blocker: true
+    };
+  }
+  if (kind === "item_rental_conflict") {
+    return {
+      title: "レンタル（R）の区分が一致しません",
+      why: `「${excel}」と候補「${master}」で、レンタル品かどうかの印が食い違っています。`,
+      ask: "この品物はレンタル品ですか？",
+      nextOk: "Rの区分が揃うまで紐づけできません。正しい区分に直してから再読込してください。",
+      blocker: true
+    };
+  }
+  if (kind === "multi_page_info") {
+    return {
+      title: "複数ページの台帳です（テンプレ登録はページごと）",
+      why: `Excel表記にページ印（${issue.sheetKey || ""}）があります。テンプレートはページごとに別登録します。`,
+      ask: `この客先の台帳は全部で何枚ありますか？　不足しているページはありませんか？（紙のスキャンで複数ページをまとめる運用は、まだ準備中です）`,
+      nextOk: "各ページの問題が解消すれば、ページごとに登録できます。スキャン運用は Phase 4 完了まで未対応です。",
+      blocker: false
+    };
+  }
+  return {
+    title: "確認が必要です",
+    why: issue.why || "自動では登録できる状態と判定できませんでした。",
+    ask: issue.ask || "内容を確認してください。",
+    nextOk: "問題が解消したら自動で登録できる状態に更新されます。",
+    blocker: true
+  };
+}
+
+function buildTplWorkbenchCards(result) {
+  const cards = [];
+  const customers = state.customers || [];
+  ((result && result.files) || []).forEach((f, fi) => {
+    (f.sheets || []).forEach((sh, si) => {
+      (sh.blocks || []).forEach((b, bi) => {
+        if (!b || b.blockKind === "blankSpare") return;
+        const page = parseCustomerPageLabel(b.customerNameRaw || "");
+        const sheetKey = String(b.sheetKey || page.sheetKey || "1");
+        const issues = [];
+        const oks = [];
+
+        if (b.customerMatched) {
+          oks.push(`客先「${b.customerName}」と照合できています`);
+        } else if (b.customerAmbiguous) {
+          issues.push({
+            id: `cust-amb-${fi}-${si}-${bi}`,
+            kind: "customer_ambiguous",
+            customerNameRaw: b.customerNameRaw || "",
+            excelName: b.customerNameRaw || "",
+            aliasKey: excelNormKey(page.baseName || b.customerNameRaw || "")
+          });
+        } else if (b.customerNameRaw) {
+          const sug = suggestExcelCustomerCandidates(b.customerNameRaw, customers);
+          issues.push({
+            id: `cust-mis-${fi}-${si}-${bi}`,
+            kind: "customer_mismatch",
+            customerNameRaw: b.customerNameRaw || "",
+            excelName: b.customerNameRaw || "",
+            masterName: (sug.top && sug.top.name) || "",
+            candidates: sug.candidates || [],
+            clear: !!sug.clear,
+            aliasKey: excelNormKey(page.baseName || b.customerNameRaw || "")
+          });
+        } else {
+          issues.push({
+            id: `cust-nf-${fi}-${si}-${bi}`,
+            kind: "customer_not_found",
+            customerNameRaw: "",
+            excelName: ""
+          });
+        }
+
+        if (b.tensuMissing) {
+          issues.push({ id: `tensu-${fi}-${si}-${bi}`, kind: "tensu_missing" });
+        } else {
+          oks.push("点数欄を検出できています");
+        }
+
+        if (b.hasPageMark || (Number(b.pageCount) || 1) > 1) {
+          issues.push({
+            id: `page-${fi}-${si}-${bi}`,
+            kind: "multi_page_info",
+            sheetKey,
+            pageIndex: b.pageIndex,
+            pageCount: b.pageCount
+          });
+          oks.push(`ページ情報 ${sheetKey} を保持しています（テンプレはページごと）`);
+        }
+
+        const details = Array.isArray(b.itemDetails) ? b.itemDetails : [];
+        if (b.customerMatched && details.length && b.itemsFullyMatchedCustomer) {
+          oks.push(`品目 ${b.itemCount} 件がこの客先のマスタと一致しています`);
+        }
+        details.forEach((it, ii) => {
+          if (!it || it.customerMatched || it.matched) return;
+          const kindMap = {
+            name_diff: "item_name_diff",
+            not_in_customer_prices: "item_not_in_customer",
+            not_in_global: "item_not_in_global",
+            rental_conflict: "item_rental_conflict"
+          };
+          const kind = kindMap[it.mismatchKind] || (b.customerMatched ? "item_not_in_global" : null);
+          if (!kind) return;
+          issues.push({
+            id: `item-${fi}-${si}-${bi}-${ii}`,
+            kind,
+            excelName: it.name || "",
+            masterName: it.resolvedName || it.suggestedGlobal || "",
+            customerId: b.customerId || "",
+            customerName: b.customerName || "",
+            rental: !!it.rental,
+            excelKey: excelNormKey(it.name || "")
+          });
+        });
+
+        if (!details.length && !b.itemCount) {
+          issues.push({
+            id: `noitem-${fi}-${si}-${bi}`,
+            kind: "item_not_in_global",
+            excelName: "",
+            why: "品目行が検出できませんでした。",
+            ask: "この台帳に印字されている品目はありますか？"
+          });
+        }
+
+        const blockers = issues.filter(x => describeTplIssue(x).blocker);
+        let bucket = "review";
+        if (b.registrationStatus === "autoRegistrable" && blockers.length === 0) bucket = "ready";
+        else if (blockers.length === 0 && b.customerMatched && !b.tensuMissing && b.itemsFullyMatchedCustomer) bucket = "ready";
+
+        cards.push({
+          key: `${fi}-${si}-${bi}`,
+          fi, si, bi,
+          groupName: b.groupName || "",
+          customerNameRaw: b.customerNameRaw || "",
+          customerNameBase: b.customerNameBase || page.baseName || "",
+          customerName: b.customerName || "",
+          customerId: b.customerId || "",
+          sheetKey,
+          hasPageMark: !!b.hasPageMark,
+          registrationStatus: b.registrationStatus,
+          bucket,
+          oks,
+          issues,
+          blockerCount: blockers.length,
+          itemCount: b.itemCount || 0,
+          itemsMatchedCustomer: b.itemsMatchedCustomer || 0
+        });
+      });
+    });
+  });
+  return cards;
+}
+
+function renderTplWorkbenchCard(card, idx) {
+  const blockers = card.issues.filter(x => describeTplIssue(x).blocker);
+  const infos = card.issues.filter(x => !describeTplIssue(x).blocker);
+  const border = card.bucket === "ready" ? "#b7e0c8" : "#f0c36d";
+  const bg = card.bucket === "ready" ? "#f6fbf8" : "#fffbeb";
+  const statusLabel = card.bucket === "ready"
+    ? "登録できます"
+    : (blockers.length ? `確認が必要（残り ${blockers.length} 件解消で登録可）` : "確認あり");
+  const okHtml = (card.oks || []).length
+    ? `<div style="margin:8px 0 0;padding:8px 10px;background:#eef8f1;border-radius:8px;font-size:12px;line-height:1.5"><strong>OKな点</strong><ul style="margin:4px 0 0;padding-left:18px">${card.oks.map(o => `<li>${esc(o)}</li>`).join("")}</ul></div>`
+    : "";
+  const issueHtml = [...blockers, ...infos].map((iss, j) => {
+    const d = describeTplIssue(iss);
+    const isCust = iss.kind === "customer_mismatch" || iss.kind === "customer_not_found" || iss.kind === "customer_ambiguous";
+    const isItem = String(iss.kind || "").startsWith("item_");
+    let actions = "";
+    if (isCust) {
+      const opts = excelCustomerSelectOptions(iss.candidates || [], iss.masterName || "", state.customers || []);
+      actions = `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <select data-wb-cust-sel="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" style="min-width:200px;padding:8px 10px;flex:1">${opts}</select>
+        <button type="button" class="master-add" data-wb-cust-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-alias-key="${esc(iss.aliasKey || "")}" data-wb-raw="${esc(iss.customerNameRaw || "")}">同じ客先です（紐づけて再解析）</button>
+        <button type="button" class="btn" data-wb-cust-diff="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">違います（別の候補を選ぶ）</button>
+        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" style="color:#854f0b">分からないので保留する</button>
+      </div>`;
+    } else if (isItem && card.customerId) {
+      const prices = excelTplGetItemsForCustomer(card.customerName || card.customerId);
+      const itemOpts = [`<option value="">（マスタ品目を選択）</option>`]
+        .concat(prices.map(p => `<option value="${esc(p.name)}"${p.name === iss.masterName ? " selected" : ""}>${esc(p.name)}</option>`))
+        .join("");
+      actions = `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <select data-wb-item-sel="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" style="min-width:200px;padding:8px 10px;flex:1">${itemOpts}</select>
+        <button type="button" class="master-add" data-wb-item-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-cid="${esc(card.customerId)}" data-wb-cname="${esc(card.customerName)}" data-wb-ek="${esc(iss.excelKey || "")}" data-wb-excel="${esc(iss.excelName || "")}">同じ品物です（紐づけて再解析）</button>
+        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" style="color:#854f0b">分からないので保留する</button>
+      </div>`;
+    } else if (iss.kind === "tensu_missing" || iss.kind === "multi_page_info") {
+      actions = `<div style="margin-top:8px"><button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" style="color:#854f0b">後で確認するため保留する</button></div>`;
+    }
+    return `<div style="margin:10px 0 0;padding:10px 12px;border:1px solid ${d.blocker ? "#f0c36d" : "#c5d6e4"};border-radius:8px;background:#fff">
+      <div style="font-weight:800;font-size:13px;color:#5a4010">${j + 1}. ${esc(d.title)}${d.blocker ? "" : "（参考）"}</div>
+      <div style="font-size:12px;margin-top:6px;line-height:1.5"><strong>なぜ</strong>：${esc(d.why)}</div>
+      <div style="font-size:12px;margin-top:4px;line-height:1.5;white-space:pre-wrap"><strong>確認すること</strong>：${esc(d.ask)}</div>
+      <div style="font-size:12px;margin-top:4px;line-height:1.5;color:#1a5276"><strong>解決後</strong>：${esc(d.nextOk)}</div>
+      ${actions}
+    </div>`;
+  }).join("");
+
+  return `<div class="master-row" style="background:${bg};border:1px solid ${border};display:block;padding:12px 14px;margin-bottom:10px" data-wb-card="${esc(card.key)}">
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start">
+      <div>
+        <div style="font-size:15px;font-weight:800">${esc(card.customerName || card.customerNameRaw || "(客先名なし)")}${card.hasPageMark ? ` <span style="font-size:12px;font-weight:700;color:#5a7a90">ページ ${esc(card.sheetKey)}</span>` : ""}</div>
+        <div style="font-size:12px;color:#5a7a90;margin-top:2px">${card.groupName ? `グループ: ${esc(card.groupName)} · ` : ""}${esc(statusLabel)}</div>
+      </div>
+      ${card.bucket === "ready" ? `<span style="font-size:12px;font-weight:800;color:#0f6e56;background:#e7f6ee;padding:4px 8px;border-radius:6px">まとめて登録の対象</span>` : ""}
+    </div>
+    ${okHtml}
+    ${issueHtml || `<p class="sync-note" style="margin:8px 0 0">追加の確認事項はありません。</p>`}
+  </div>`;
+}
+
+function renderTplHoldPanel() {
+  const q = loadTplHoldQueue();
+  const items = (q.items || []).filter(x => x && x.status !== "done");
+  if (!items.length) {
+    return `<div style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#f4f6f8;font-size:12px;color:#5a7a90">保留中の確認事項はありません。分からないものは「保留する」で後回しにできます（この端末に保存）。</div>`;
+  }
+  return `<div style="margin:0 0 14px;padding:12px 14px;border:1px solid #e0c070;border-radius:10px;background:#fff8e8">
+    <div style="font-weight:800;margin-bottom:6px">保留中の確認（${items.length}件）— ブラウザを閉じても残ります</div>
+    <p class="sync-note" style="margin:0 0 8px">後から続きができます。印刷・CSVは次の段階で用意します。</p>
+    <div class="master-list">${items.map(it => `
+      <div class="master-row"><div class="master-row-body" style="width:100%">
+        <div class="master-row-title">${esc(it.customerNameRaw || it.customerName || "(名称なし)")}${it.sheetKey && it.sheetKey !== "1" ? ` · ${esc(it.sheetKey)}` : ""}</div>
+        <div class="master-row-meta">${esc(it.groupName || "")} · ${esc(it.issueTitle || "")} · ${esc((it.ask || "").slice(0, 80))}</div>
+        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn" data-wb-hold-resume="${esc(it.id)}">この内容を画面に表示</button>
+          <button type="button" class="btn" data-wb-hold-done="${esc(it.id)}" style="color:#0f6e56">解決したので一覧から外す</button>
+        </div>
+      </div></div>`).join("")}</div>
+  </div>`;
+}
+
 function renderTplLabExcel() {
   const ex = state.tplLab.excel || {};
   const r = ex.result;
   const t = r && r.totals;
-  const autoBlocks = r ? collectAutoRegistrableBlocks(r) : [];
-  const autoCount = autoBlocks.length;
-  let summary = "";
+  const cards = r ? buildTplWorkbenchCards(r) : [];
+  const readyCards = cards.filter(c => c.bucket === "ready");
+  const reviewCards = cards.filter(c => c.bucket !== "ready");
+  const autoCount = collectAutoRegistrableBlocks(r || {}).length;
+  const filter = (ex.wbFilter || "review");
+  const shown = filter === "ready" ? readyCards : (filter === "all" ? cards : reviewCards);
+
+  const steps = `
+    <div style="margin:0 0 14px;padding:12px 14px;border-radius:10px;background:#f7fbfe;border:1px solid #d5e3ef;font-size:13px;line-height:1.55">
+      <div style="font-weight:800;margin-bottom:6px">登録の進め方</div>
+      <ol style="margin:0;padding-left:18px">
+        <li>Excelファイルを読み込む</li>
+        <li>アプリが自動で解析・照合する</li>
+        <li>問題のない客先をまとめて登録する</li>
+        <li>問題のある客先だけ確認する（同じ／違う／保留）</li>
+        <li>分からないものは保留して次へ</li>
+        <li>次のExcelファイルへ進む</li>
+      </ol>
+      <p style="margin:8px 0 0;font-size:12px;color:#854f0b">※ 複数ページの紙スキャン運用は、まだ準備中です。いまはテンプレート登録（ページごと）までです。</p>
+    </div>`;
+
+  let work = "";
   if (ex.error) {
-    summary = `<div class="tpl-lab-warn">${esc(ex.error)}</div>`;
+    work = `<div class="tpl-lab-warn">${esc(ex.error)}</div>`;
   } else if (ex.busy) {
-    summary = `<p class="sync-note">解析中…（ファイルは端末内のみ。外部には送りません）</p>`;
-  } else if (t) {
-    summary = `
+    work = `<p class="sync-note">解析中です…（ファイルは端末内のみ。外部には送りません）</p>`;
+  } else if (!r) {
+    work = `<div class="empty" style="padding:28px;text-align:center">
+      <div style="font-size:15px;font-weight:800;margin-bottom:8px">まず Excel を読み込んでください</div>
+      <p class="sync-note" style="margin:0 0 12px">グループごとの xlsx を選べます（複数可）。マスタは参照だけで変更しません。</p>
+      <label class="master-add" style="display:inline-flex;align-items:center;cursor:pointer;font-size:15px;padding:12px 18px">
+        Excelファイルを読み込む
+        <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden>
+      </label>
+    </div>`;
+  } else {
+    work = `
       <div style="margin:0 0 14px;padding:14px 16px;border-radius:10px;background:#eef7ff;border:1px solid #c5ddf5">
-        <div style="font-size:15px;font-weight:800;color:#1a5276;margin-bottom:6px">登録可能な客先: ${autoCount} 件</div>
-        <p class="sync-note" style="margin:0 0 10px">客先照合済みかつ品目が客先マスタと完全一致したものだけです。未照合・品目不完全は保留のままです。</p>
-        <button type="button" class="master-add" id="tpl-excel-bulk-register" ${autoCount && !ex.busy ? "" : "disabled"}>登録可能な客先をまとめて登録</button>
-        ${ex.lastBulkSummary ? `<p class="sync-note" style="margin:10px 0 0">前回: 新規 ${ex.lastBulkSummary.created} · 更新 ${ex.lastBulkSummary.updated} · 変更なし ${ex.lastBulkSummary.unchanged} · 検証済のためスキップ ${ex.lastBulkSummary.protectedSkip}</p>` : ""}
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:0 0 12px">
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.fileCount}</div><div class="master-row-meta">ファイル</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.blockCount}</div><div class="master-row-meta">検出ブロック</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerMatched}</div><div class="master-row-meta">客先照合</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.autoRegistrableCount || 0}</div><div class="master-row-meta">自動登録可（ブロック）</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.needsReviewCount || 0}</div><div class="master-row-meta">要確認</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${t.customerNameFoundButUnmatched || 0}</div><div class="master-row-meta">名称不一致</div></div>
-      </div>
-      <details style="margin:0 0 10px">
-        <summary style="cursor:pointer;font-size:12px;color:#5a7a90">詳細・診断（通常は不要）</summary>
-        <div style="margin-top:8px">
-          ${t.customerFailReasons ? `<p class="sync-note" style="margin:0 0 8px">客先失敗理由: ${esc(Object.entries(t.customerFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
-          ${t.tensuFailReasons ? `<p class="sync-note" style="margin:0 0 8px">点数失敗理由: ${esc(Object.entries(t.tensuFailReasons).map(([k,n]) => `${k}=${n}`).join(" / ") || "-")}</p>` : ""}
-          <p class="sync-note" style="margin:0">匿名レポートには実名・ファイル名を含めません。</p>
+        <div style="font-size:16px;font-weight:800;color:#1a5276;margin-bottom:8px">いまの状況</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-bottom:12px">
+          <div class="master-row" style="padding:10px;background:#e7f6ee"><div class="master-row-title">${readyCards.length}</div><div class="master-row-meta">登録できる</div></div>
+          <div class="master-row" style="padding:10px;background:#fff8e8"><div class="master-row-title">${reviewCards.length}</div><div class="master-row-meta">確認が必要</div></div>
+          <div class="master-row" style="padding:10px"><div class="master-row-title">${(loadTplHoldQueue().items || []).filter(x => x.status !== "done").length}</div><div class="master-row-meta">保留中</div></div>
+          <div class="master-row" style="padding:10px"><div class="master-row-title">${t.fileCount || 0}</div><div class="master-row-meta">読込ファイル</div></div>
         </div>
-      </details>`;
-  }
-  let layouts = "";
-  if (r && r.layouts && r.layouts.length) {
-    layouts = `<h4 style="font-size:14px;margin:12px 0 6px">書式タイプ（指紋）</h4>
-      <div class="master-list">${r.layouts.map((L, i) => `
-        <div class="master-row"><div class="master-row-body">
-          <div class="master-row-title">タイプ ${i + 1}（${L.count} ブロック）</div>
-          <div class="master-row-meta" style="word-break:break-all">${esc(L.fingerprint)}</div>
-        </div></div>`).join("")}</div>`;
-  }
-  let aliasPanel = "";
-  if (r && r.files) {
-    const queue = buildExcelCustomerReviewQueue(r, state.customers || []);
-    const bulkRows = queue.filter(x => x.tier === "bulk");
-    const reviewRows = queue.filter(x => x.tier === "review");
-    const aliases = loadExcelCustomerAliases();
-    const aliasEntries = Object.entries(aliases).sort((a, b) => String(a[1]).localeCompare(String(b[1]), "ja"));
-    const rowHtml = (m, i, precheck) => {
-      const preferred = (m.top && m.top.name) || "";
-      const opts = excelCustomerSelectOptions(m.candidates, preferred, state.customers || []);
-      const hint = m.clear
-        ? `有力候補 ${m.top.score}`
-        : (m.ambiguous ? "候補が近い（個別確認）" : (m.top ? `候補あり ${m.top.score}` : "候補なし（手動選択）"));
-      return `<div class="master-row" data-excel-review-row="${i}">
-        <div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-          <label style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-            <input type="checkbox" data-excel-alias-check="${i}" ${precheck ? "checked" : ""}>
-            <span style="font-size:12px;color:#666">確定</span>
+        <p class="sync-note" style="margin:0 0 10px">問題のないものだけ先に登録できます。確認は「同じです／違います／保留」で進めます。確定後は自動で再解析します。</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button type="button" class="master-add" id="tpl-excel-bulk-register" ${autoCount && !ex.busy ? "" : "disabled"}>問題のない客先をまとめて登録する（${autoCount}件）</button>
+          <label class="btn" style="display:inline-flex;align-items:center;cursor:pointer;margin:0">
+            別のExcelを読み込む
+            <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden ${ex.busy ? "disabled" : ""}>
           </label>
-          <div style="flex:1.1;min-width:140px">
-            <div class="master-row-meta">Excel表記</div>
-            <div class="master-row-title">${esc(m.raw)}</div>
-            <div class="master-row-meta">${esc(hint)}</div>
-          </div>
-          <div style="flex:1.2;min-width:180px">
-            <div class="master-row-meta">マスタ候補</div>
-            <select data-excel-alias-master="${i}" data-excel-alias-raw="${esc(m.raw)}" data-excel-alias-key="${esc(m.key)}" style="width:100%;min-width:160px;padding:6px 8px">${opts}</select>
-          </div>
+          <button type="button" class="btn" id="tpl-excel-reanalyze" ${(ex.files && ex.files.length && !ex.busy) ? "" : "disabled"}>いまのExcelをもう一度解析する</button>
         </div>
-      </div>`;
-    };
-    const bulkHtml = bulkRows.length
-      ? `<h4 style="font-size:14px;margin:12px 0 6px">一括確定向け（有力候補あり・${bulkRows.length}件）</h4>
-        <p class="sync-note" style="margin:0 0 8px">有力な1件だけにチェックが付いています。違う場合は候補を変えるかチェックを外してください。<strong>確定するまで記憶しません</strong>。</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px">
-          <button type="button" class="btn" id="tpl-excel-check-bulk">有力候補をすべて選択</button>
-          <button type="button" class="btn" id="tpl-excel-uncheck-all">チェック解除</button>
-          <button type="button" class="master-add" id="tpl-excel-alias-confirm">チェックした紐づけを一括確定</button>
-        </div>
-        <div class="master-list" id="tpl-excel-bulk-list">${bulkRows.map((m, i) => rowHtml(m, `b${i}`, true)).join("")}</div>`
-      : "";
-    const reviewHtml = reviewRows.length
-      ? `<h4 style="font-size:14px;margin:14px 0 6px">個別確認（候補なし／曖昧・${reviewRows.length}件）</h4>
-        <p class="sync-note" style="margin:0 0 8px">候補を選んでチェックし、上の「一括確定」でまとめて記憶できます。曖昧なものは無理に確定しないでください。</p>
-        <div class="master-list" id="tpl-excel-review-list">${reviewRows.map((m, i) => rowHtml(m, `r${i}`, false)).join("")}</div>`
-      : (queue.length === 0
-        ? `<p class="sync-note" style="margin:12px 0 0">客先名の未照合はありません（照合済みは一覧から除外しています）。</p>`
-        : "");
-    const savedHtml = aliasEntries.length
-      ? `<h4 style="font-size:14px;margin:16px 0 6px">記憶済みの客先紐づけ（${aliasEntries.length}件・訂正／解除可）</h4>
-        <p class="sync-note" style="margin:0 0 8px">端末内のみ。マスタ本体は変更しません。解除・変更後は同じExcelで再解析します。</p>
-        <div class="master-list">${aliasEntries.map(([key, master], i) => `
-          <div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-            <div style="flex:1;min-width:120px"><div class="master-row-meta">Excelキー</div><div class="master-row-title" style="font-size:12px;word-break:break-all">${esc(key)}</div></div>
-            <div style="flex:1.2;min-width:160px">
-              <div class="master-row-meta">マスタ客先</div>
-              <select data-excel-alias-edit="${i}" data-excel-alias-edit-key="${esc(key)}" style="width:100%;padding:6px 8px">
-                ${(state.customers || []).map(c => c && c.name).filter(Boolean).sort((a,b)=>a.localeCompare(b,"ja"))
-                  .map(n => `<option value="${esc(n)}"${n === master ? " selected" : ""}>${esc(n)}</option>`).join("")}
-              </select>
-            </div>
-            <button type="button" class="btn" data-excel-alias-apply="${i}">訂正を保存</button>
-            <button type="button" class="btn" data-excel-alias-remove="${i}" data-excel-alias-remove-key="${esc(key)}" style="color:#a33">解除</button>
-          </div></div>`).join("")}</div>`
-      : `<p class="sync-note" style="margin:12px 0 0">記憶済みの客先紐づけはまだありません。</p>`;
-    aliasPanel = `<div style="margin:12px 0;padding:12px;border:1px solid #d7e3ee;border-radius:10px;background:#fbfefe">
-      <h4 style="font-size:15px;margin:0 0 6px">客先名称の確認キュー（端末内のみ）</h4>
-      <p class="sync-note" style="margin:0 0 8px">照合済み客先は除外。Excel表記とマスタ候補を横並びで確認し、チェックした行だけを一括確定します。確定後は同じファイルで再解析します（選び直し不要）。</p>
-      ${bulkHtml}
-      ${reviewHtml}
-      ${!bulkRows.length && reviewRows.length ? `<div style="margin:10px 0 0"><button type="button" class="master-add" id="tpl-excel-alias-confirm">チェックした紐づけを一括確定</button></div>` : ""}
-      ${savedHtml}
-    </div>`;
-  }
-  let itemPanel = "";
-  if (r && r.files) {
-    const summaryKinds = summarizeExcelItemKinds(r);
-    const { counts, rows: allItemRows } = summaryKinds;
-    const crossGroups = buildExcelItemCrossGroups(r);
-    const crossOk = crossGroups.filter(g => g.mode === "cross");
-    const crossIndiv = crossGroups.filter(g => g.mode === "individual");
-    const holdB = allItemRows.filter(x => x.kind === "not_in_customer_prices");
-    const holdC = allItemRows.filter(x => x.kind === "not_in_global");
-    const holdD = allItemRows.filter(x => x.kind === "rental_conflict");
-    const holdE = allItemRows.filter(x => x.kind === "other" || x.kind === "customer_pending");
-    const itemAliasMap = loadExcelItemAliases();
-    const globalMap = loadExcelItemGlobalAliases();
-    const savedItemRows = [];
-    Object.entries(itemAliasMap).forEach(([cid, amap]) => {
-      Object.entries(amap || {}).forEach(([ek, master]) => {
-        savedItemRows.push({ customerId: cid, excelKey: ek, master });
-      });
-    });
-    const globalEntries = Object.entries(globalMap).sort((a, b) => a[0].localeCompare(b[0], "ja"));
-    const countBar = `
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:0 0 12px">
-        <div class="master-row" style="padding:10px;background:#fff8e8"><div class="master-row-title">${counts.A}</div><div class="master-row-meta">A 表記差</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.B}</div><div class="master-row-meta">B 客先未登録</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.C}</div><div class="master-row-meta">C 全体未登録</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.D}</div><div class="master-row-meta">D R不一致</div></div>
-        <div class="master-row" style="padding:10px"><div class="master-row-title">${counts.E}</div><div class="master-row-meta">E その他</div></div>
+        ${ex.lastBulkSummary ? `<p class="sync-note" style="margin:10px 0 0">前回の登録: 新規 ${ex.lastBulkSummary.created} · 更新 ${ex.lastBulkSummary.updated} · 変更なし ${ex.lastBulkSummary.unchanged} · 読取検証済のためスキップ ${ex.lastBulkSummary.protectedSkip}</p>` : ""}
       </div>
-      <p class="sync-note" style="margin:0 0 10px">Aはアプリで横断確認（色・寸法・のれん／クロス／トーションは横断一括の対象外・個別確認）。B・Cは先方確認用（CSV可）。マスタは変更しません。特殊品目は手入力で点数を入れ、必要な寸法は伝票側備考または後続の補完で対応します。</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px">
-        <button type="button" class="btn" id="tpl-excel-item-csv-b" ${holdB.length ? "" : "disabled"}>BをCSV出力</button>
-        <button type="button" class="btn" id="tpl-excel-item-csv-c" ${holdC.length ? "" : "disabled"}>CをCSV出力</button>
-        <button type="button" class="btn" id="tpl-excel-item-csv-bc" ${(holdB.length || holdC.length) ? "" : "disabled"}>B+CをCSV出力</button>
-      </div>`;
-    const crossHtml = crossOk.length
-      ? `<h4 style="font-size:14px;margin:12px 0 6px">A 表記差・横断一括（${crossOk.length}グループ）</h4>
-        <p class="sync-note" style="margin:0 0 8px">同じExcel品目名をまとめました。チェックして確定すると、グローバル辞書＋適用可能な客先エイリアスに記憶します（矛盾・未所持客先はスキップ）。</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px">
-          <button type="button" class="btn" id="tpl-excel-item-cross-check">横断候補をすべて選択</button>
-          <button type="button" class="btn" id="tpl-excel-item-cross-uncheck">チェック解除</button>
-          <button type="button" class="master-add" id="tpl-excel-item-cross-confirm">チェックした横断表記差を一括確定</button>
-        </div>
-        <div class="master-list" id="tpl-excel-item-cross">${crossOk.map((g, i) => {
-          const detailId = `item-cross-detail-${i}`;
-          const opts = [[g.primary, 0]].concat(g.targets.filter(([n]) => n !== g.primary))
-            .filter(([n]) => n)
-            .map(([n, v]) => `<option value="${esc(n)}"${n === g.primary ? " selected" : ""}>${esc(n)}${v ? `（${v}客先）` : ""}</option>`)
-            .join("");
-          return `<div class="master-row">
-            <div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-              <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-excel-item-cross-check="${i}" checked><span style="font-size:12px">確定</span></label>
-              <div style="flex:1;min-width:140px">
-                <div class="master-row-meta">Excel品目${g.rental ? " · R" : ""}</div>
-                <div class="master-row-title">${esc(g.excelName)}</div>
-                <div class="master-row-meta">適用可 ${g.applyCount} / 出現 ${g.totalCount} 客先</div>
-              </div>
-              <div style="flex:1;min-width:160px">
-                <div class="master-row-meta">照合先（マスタ品目）</div>
-                <select data-excel-item-cross-master="${i}" data-excel-item-cross-ek="${esc(g.excelKey)}" data-excel-item-cross-raw="${esc(g.excelName)}" style="width:100%;padding:6px 8px">${opts}</select>
-              </div>
-              <button type="button" class="btn" data-excel-item-cross-toggle="${detailId}">客先詳細</button>
-            </div>
-            <div id="${detailId}" style="display:none;width:100%;margin-top:8px;font-size:12px;color:#555;line-height:1.5">
-              適用: ${g.applicable.map(x => esc(x.customerName)).join("、") || "—"}<br>
-              スキップ: ${g.blocked.map(x => esc(x.customerName)).join("、") || "—"}
-            </div>
-          </div>`;
-        }).join("")}</div>`
-      : "";
-    const indivHtml = crossIndiv.length
-      ? `<h4 style="font-size:14px;margin:14px 0 6px">A 表記差・個別確認（照合先が分かれる／色寸法など・${crossIndiv.length}グループ）</h4>
-        <p class="sync-note" style="margin:0 0 8px">客先で照合先が違う・エイリアス矛盾・色／寸法系（のれん・クロス・トーション等）のため横断確定しません。通常品目の登録・スキャン準備はそのまま進められます。</p>
-        <div class="master-list">${crossIndiv.map(g => `
-          <div class="master-row"><div class="master-row-body">
-            <div class="master-row-title">${esc(g.excelName)}</div>
-            <div class="master-row-meta">出現 ${g.totalCount} 客先 · 候補 ${g.targets.map(([n, v]) => `${n}×${v}`).map(esc).join(" / ") || "なし"}
-              ${g.conflictTargets ? " · 照合先が複数" : ""}${g.aliasConflicts ? " · 既存エイリアス矛盾" : ""}${g.attrSensitive ? " · 色・寸法系（個別）" : ""}</div>
-            <div class="master-row-meta" style="margin-top:4px">${g.rows.map(x => esc(x.customerName)).join("、")}</div>
-          </div></div>`).join("")}</div>`
-      : "";
-    const holdBlock = (title, list, note) => list.length
-      ? `<h4 style="font-size:14px;margin:14px 0 6px">${title}（${list.length}）</h4>
-        <p class="sync-note" style="margin:0 0 8px">${note}</p>
-        <div class="master-list">${list.slice(0, 40).map(m => `
-          <div class="master-row"><div class="master-row-body">
-            <div class="master-row-title">${esc(m.customerName)} ／ ${esc(m.excelName)}${m.rental ? "（R）" : ""}</div>
-          </div></div>`).join("")}${list.length > 40 ? `<div class="sync-note">ほか ${list.length - 40} 件（CSVで全件）</div>` : ""}</div>`
-      : "";
-    const savedItemHtml = savedItemRows.length
-      ? `<h4 style="font-size:14px;margin:16px 0 6px">客先単位エイリアス（${savedItemRows.length}・優先）</h4>
-        <div class="master-list">${savedItemRows.slice(0, 30).map((s, i) => {
-          const cust = (state.customers || []).find(c => String(c.id) === String(s.customerId) || c.name === s.customerId);
-          const cname = cust ? cust.name : s.customerId;
-          const opts = (excelTplGetItemsForCustomer(cname) || []).map(p =>
-            `<option value="${esc(p.name)}"${p.name === s.master ? " selected" : ""}>${esc(p.name)}</option>`
-          ).join("");
-          return `<div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-            <div style="flex:1;min-width:100px"><div class="master-row-meta">${esc(cname)}</div><div class="master-row-title" style="font-size:12px">${esc(s.excelKey)}</div></div>
-            <select data-excel-item-edit="${i}" data-excel-item-edit-cid="${esc(s.customerId)}" data-excel-item-edit-ek="${esc(s.excelKey)}" data-excel-item-edit-cname="${esc(cname)}" style="flex:1;min-width:140px;padding:6px 8px">${opts}</select>
-            <button type="button" class="btn" data-excel-item-apply="${i}">訂正</button>
-            <button type="button" class="btn" data-excel-item-remove="${i}" data-excel-item-remove-cid="${esc(s.customerId)}" data-excel-item-remove-ek="${esc(s.excelKey)}" style="color:#a33">解除</button>
-          </div></div>`;
-        }).join("")}${savedItemRows.length > 30 ? `<div class="sync-note">ほか ${savedItemRows.length - 30} 件</div>` : ""}</div>`
-      : "";
-    const globalHtml = globalEntries.length
-      ? `<h4 style="font-size:14px;margin:16px 0 6px">グローバル名称差辞書（${globalEntries.length}・条件付き再利用）</h4>
-        <p class="sync-note" style="margin:0 0 8px">無条件適用しません。客先品目に存在しRが一致するときだけ使います。客先エイリアスが優先です。</p>
-        <div class="master-list">${globalEntries.map(([ek, master], i) => `
-          <div class="master-row"><div class="master-row-body" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
-            <div style="flex:1;min-width:120px"><div class="master-row-meta">Excelキー</div><div class="master-row-title" style="font-size:12px">${esc(ek)}</div></div>
-            <input data-excel-item-global-master="${i}" data-excel-item-global-ek="${esc(ek)}" value="${esc(master)}" style="flex:1;min-width:140px;padding:6px 8px">
-            <button type="button" class="btn" data-excel-item-global-apply="${i}">訂正</button>
-            <button type="button" class="btn" data-excel-item-global-remove="${i}" data-excel-item-global-remove-ek="${esc(ek)}" style="color:#a33">解除</button>
-          </div></div>`).join("")}</div>`
-      : `<p class="sync-note" style="margin:12px 0 0">グローバル名称差辞書はまだありません。</p>`;
-    itemPanel = `<div style="margin:12px 0;padding:12px;border:1px solid #d7e3ee;border-radius:10px;background:#fffdf8">
-      <h4 style="font-size:15px;margin:0 0 6px">品目の切り分け・確認（端末内のみ）</h4>
-      ${countBar}
-      ${crossHtml}${indivHtml}
-      ${holdBlock("B 客先別マスタ未登録（先方確認）", holdB, "全体にはあるが、その客先の品目に無い行です。エイリアスでは解決しません。")}
-      ${holdBlock("C 全体マスタ未登録（先方確認）", holdC, "マスタに存在しない印字です。")}
-      ${holdBlock("D R不一致", holdD, "Rあり/なしの衝突です。紐づけ禁止。")}
-      ${holdBlock("E その他", holdE, "判断不能・客先未確定など。")}
-      ${savedItemHtml}${globalHtml}
-      ${!allItemRows.length ? `<p class="sync-note" style="margin:8px 0 0">品目の要確認はありません。</p>` : ""}
-    </div>`;
-    state.tplLab.excel._itemHoldRows = allItemRows;
-    state.tplLab.excel._itemCrossGroups = crossOk;
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px">
+        <button type="button" class="btn${filter === "review" ? " active" : ""}" data-wb-filter="review">確認が必要（${reviewCards.length}）</button>
+        <button type="button" class="btn${filter === "ready" ? " active" : ""}" data-wb-filter="ready">登録できる（${readyCards.length}）</button>
+        <button type="button" class="btn${filter === "all" ? " active" : ""}" data-wb-filter="all">すべて（${cards.length}）</button>
+      </div>
+      ${shown.map((c, i) => renderTplWorkbenchCard(c, i)).join("") || `<div class="empty" style="padding:20px">この一覧には件がありません</div>`}
+    `;
   }
-  let detail = "";
+
+  // 旧パネルは診断用に収納（通常作業では開かない）
+  let legacy = "";
+  if (r && t) {
+    legacy = `<details style="margin:16px 0 0"><summary style="cursor:pointer;font-size:12px;color:#5a7a90">詳細・診断・旧確認パネル（通常は不要）</summary>
+      <div style="margin-top:10px">
+        <p class="sync-note">客先失敗: ${esc(Object.entries(t.customerFailReasons || {}).map(([k, n]) => `${k}=${n}`).join(" / ") || "-")}</p>
+        <p class="sync-note">点数失敗: ${esc(Object.entries(t.tensuFailReasons || {}).map(([k, n]) => `${k}=${n}`).join(" / ") || "-")}</p>
+        <button type="button" class="btn" id="tpl-excel-copy-anon">匿名レポートをコピー</button>
+        <button type="button" class="btn" id="tpl-excel-copy-diag">匿名診断をコピー</button>
+      </div>
+    </details>`;
+  }
+
+  // keep item hold rows for CSV handlers if present in old path — soft compute
   if (r && r.files) {
-    detail = r.files.map(f => {
-      const sheets = (f.sheets || []).map(sh => {
-        const blocks = (sh.blocks || []).map((b, bi) => {
-          const regLabel = ({
-            autoRegistrable: "自動登録可",
-            needsReview: "要確認",
-            notRegistrable: "登録不可",
-            blankSpare: "空白台帳"
-          })[b.registrationStatus] || b.blockKind || "";
-          const titleName = b.blockKind === "blankSpare"
-            ? "(空白台帳)"
-            : (b.customerMatched ? b.customerName : (b.customerNameRaw ? `${b.customerNameRaw}（マスタ不一致）` : "(客先不明)"));
-          const items = b.customerMatched
-            ? `客先品目 ${b.itemsMatchedCustomer || 0}/${b.itemCount}（マスタ品目行 ${b.customerItemsRawCount ?? "?"}）${b.itemsFullyMatchedCustomer ? "" : "（未一致あり→要確認）"}`
-            : `全体品目一致 ${b.itemsMatchedGlobal || 0}/${b.itemCount}（客先未確定のため客先品目は未照合）`;
-          const band = (b.colStart != null)
-            ? `列 ${b.colStart + 1}–${(b.colEnd ?? b.colStart) + 1} · 見出し行 ${ (b.headerRow ?? b.startRow) + 1}`
-            : `行 ${b.startRow + 1}–${b.endRow}`;
-          const grp = b.groupName ? `グループ ${esc(b.groupName)} · ` : "";
-          const tensu = b.tensuMissing ? " · 点数欄未検出" : (b.tensuCol >= 0 ? ` · 点数列 ${b.tensuCol + 1}` : "");
-          const fail = (!b.customerMatched && b.customerFailReason) ? ` · ${b.customerFailReason}` : "";
-          const bg = b.registrationStatus === "blankSpare" ? "#f4f6f8"
-            : b.registrationStatus === "autoRegistrable" ? "#f6fbf8"
-            : b.registrationStatus === "needsReview" ? "#fffbeb"
-            : "#fff8f8";
-          return `<div class="master-row" style="background:${bg}">
-            <div class="master-row-body">
-              <div class="master-row-title">#${bi + 1} ${esc(titleName)} <span style="font-size:11px;color:#666">${esc(regLabel)}</span></div>
-              <div class="master-row-meta">${grp}${band}${tensu}${fail} · ${items} · ${esc(b.layoutFingerprint || "")}</div>
-            </div>
-          </div>`;
-        }).join("") || `<div class="empty" style="padding:12px">ブロック未検出</div>`;
-        return `<div style="margin:0 0 14px;padding:10px;border:1px solid #e2ebf2;border-radius:8px">
-          <div style="font-weight:700;margin-bottom:6px">${esc(sh.sheetName)} <span style="font-weight:500;color:#888;font-size:12px">${sh.rowCount}行×${sh.colCount}列 · 結合${sh.mergeCount} · ブロック${(sh.blocks || []).length}</span></div>
-          ${blocks}
-        </div>`;
-      }).join("");
-      return `<h4 style="font-size:14px;margin:14px 0 6px">${esc(f.fileName)}${f.error ? `（エラー: ${esc(f.error)}）` : ""}</h4>${sheets}`;
-    }).join("");
+    try {
+      const summaryKinds = summarizeExcelItemKinds(r);
+      state.tplLab.excel._itemHoldRows = summaryKinds.rows;
+      state.tplLab.excel._itemCrossGroups = buildExcelItemCrossGroups(r).filter(g => g.mode === "cross");
+      state.tplLab.excel._wbCards = cards;
+    } catch (_) { /* ignore */ }
   }
+
   return `
     <div class="master-toolbar-actions" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn" id="tpl-back-list">← 一覧</button>
-      <label class="master-add" style="display:inline-flex;align-items:center;cursor:pointer">
-        Excelを選んで解析
-        <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden ${ex.busy ? "disabled" : ""}>
-      </label>
-      <button type="button" class="btn" id="tpl-excel-copy-anon" ${r ? "" : "disabled"}>匿名レポートをコピー</button>
-      <button type="button" class="btn" id="tpl-excel-copy-diag" ${r ? "" : "disabled"}>匿名診断をコピー</button>
-      <button type="button" class="btn" id="tpl-excel-reanalyze" ${(ex.files && ex.files.length && !ex.busy) ? "" : "disabled"}>同じExcelを再解析</button>
+      <button type="button" class="btn" id="tpl-back-list">← テンプレート一覧へ戻る</button>
     </div>
-    <p class="sync-note" style="margin:0 0 10px">ライブラリ: SheetJS（スクリプトのみCDN）。<strong>Excel本体は端末メモリ内だけ</strong>で解析します。マスタは参照のみ・保存なし。${ex.files && ex.files.length ? `　保持中: ${ex.files.length}ファイル（再解析可）` : ""}</p>
-    ${summary}
-    ${layouts}
-    ${aliasPanel}
-    ${itemPanel}
-    ${detail || (r ? "" : `<div class="empty" style="padding:24px">xlsx を選択すると、シート数・客先ブロック・書式タイプ・マスタ照合を表示します</div>`)}`;
+    <h3 style="margin:0 0 8px;font-size:18px">台帳テンプレートの登録作業台</h3>
+    <p class="sync-note" style="margin:0 0 12px">Excelは端末内だけで解析します。客先・品目マスタは変更しません。登録済と読取検証済は別です。</p>
+    ${steps}
+    ${renderTplHoldPanel()}
+    ${work}
+    ${legacy}`;
 }
+
 
 function renderTplLabEdit() {
   const d = state.tplLab.draft;
@@ -9484,6 +9750,196 @@ function syncTplDraftFromForm() {
     d.rows[i].itemLabel = opt ? (opt.getAttribute("data-label") || opt.textContent || "") : "";
     if (el.value) d.rows[i].enabled = true;
   });
+}
+
+function bindIntegrityEvents() {
+  if (!canUseTemplateLab()) return;
+  if (!window.LedgerIntegrity) return;
+
+  const openDetail = async (key) => {
+    if (!state.integrity.snap) {
+      try { await refreshIntegritySnapshot(); } catch (e) { console.warn(e); }
+    }
+    state.integrity.detailCustomerKey = key;
+    render();
+  };
+
+  document.querySelectorAll("[data-integ-open]").forEach(btn => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openDetail(btn.getAttribute("data-integ-open"));
+    };
+  });
+
+  const close = document.getElementById("integ-detail-close");
+  if (close) close.onclick = () => {
+    state.integrity.detailCustomerKey = null;
+    render();
+  };
+  const overlay = document.getElementById("integ-detail-overlay");
+  if (overlay) overlay.onclick = (e) => {
+    if (e.target === overlay) {
+      state.integrity.detailCustomerKey = null;
+      render();
+    }
+  };
+
+  document.querySelectorAll("[data-integ-answer]").forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute("data-integ-answer");
+      const choiceEl = document.querySelector(`[data-integ-choice="${CSS.escape(id)}"]`);
+      const formalEl = document.querySelector(`[data-integ-formal="${CSS.escape(id)}"]`);
+      const byEl = document.querySelector(`[data-integ-by="${CSS.escape(id)}"]`);
+      const choice = choiceEl ? choiceEl.value : "";
+      if (!choice) {
+        toast("回答を選んでください", "error");
+        return;
+      }
+      LedgerIntegrity.answerIssue(IS_DEMO, id, {
+        choice,
+        formalName: formalEl ? formalEl.value : "",
+        by: byEl ? byEl.value : (state.userDisplayName || ""),
+        note: formalEl ? formalEl.value : ""
+      });
+      toast("回答を保存しました（マスタ未変更）");
+      await refreshIntegritySnapshot();
+      render();
+    };
+  });
+
+  const recalc = async () => {
+    state.integrity.busy = true;
+    try {
+      await refreshIntegritySnapshot();
+      toast("照合を再計算しました");
+    } catch (e) {
+      toast(String(e.message || e), "error");
+    }
+    state.integrity.busy = false;
+    render();
+  };
+  const recalcBtn = document.getElementById("integ-recalc");
+  if (recalcBtn) recalcBtn.onclick = () => recalc();
+  const recalcMaster = document.getElementById("integ-recalc-master");
+  if (recalcMaster) recalcMaster.onclick = () => recalc();
+
+  const ticketRows = () => LedgerIntegrity.buildTicketRows(
+    state.integrity.snap || { issues: {} },
+    state.integrity.ticketFilter
+  );
+  const csvAll = document.getElementById("integ-ticket-csv");
+  if (csvAll) csvAll.onclick = () => {
+    if (!state.integrity.snap) { toast("先に再計算してください", "error"); return; }
+    downloadIntegrityCsv(LedgerIntegrity.buildTicketRows(state.integrity.snap, { openOnly: false }), "integrity-tickets-all.csv");
+  };
+  const printAll = document.getElementById("integ-ticket-print");
+  if (printAll) printAll.onclick = () => {
+    if (!state.integrity.snap) { toast("先に再計算してください", "error"); return; }
+    printIntegrityTickets(LedgerIntegrity.buildTicketRows(state.integrity.snap, { openOnly: true }));
+  };
+  const csvF = document.getElementById("integ-ticket-csv-f");
+  if (csvF) csvF.onclick = () => downloadIntegrityCsv(ticketRows(), "integrity-tickets-filtered.csv");
+  const printF = document.getElementById("integ-ticket-print-f");
+  if (printF) printF.onclick = () => printIntegrityTickets(ticketRows());
+
+  const filterApply = document.getElementById("integ-filter-apply");
+  if (filterApply) filterApply.onclick = () => {
+    const g = document.getElementById("integ-filter-group");
+    const c = document.getElementById("integ-filter-customer");
+    const o = document.getElementById("integ-filter-open");
+    state.integrity.ticketFilter = {
+      groupName: g ? g.value : "",
+      customerName: c ? c.value : "",
+      openOnly: o ? !!o.checked : true
+    };
+    render();
+  };
+
+  const surveyAdd = document.getElementById("integ-survey-add");
+  if (surveyAdd) surveyAdd.onclick = () => {
+    const label = (document.getElementById("integ-survey-label") || {}).value || "";
+    const groupName = (document.getElementById("integ-survey-group") || {}).value || "";
+    const fileNameHint = (document.getElementById("integ-survey-file") || {}).value || "";
+    const note = (document.getElementById("integ-survey-note") || {}).value || "";
+    if (!String(label).trim()) {
+      toast("対象ラベルを入力してください", "error");
+      return;
+    }
+    const store = LedgerIntegrity.loadStore(IS_DEMO);
+    const id = "svy_" + Date.now().toString(36);
+    store.survey.targets.push({
+      id,
+      label: String(label).trim(),
+      groupName: String(groupName).trim(),
+      fileNameHint: String(fileNameHint).trim(),
+      note: String(note).trim(),
+      status: "pending",
+      loadedAt: null,
+      reviewedAt: null
+    });
+    store.survey.allTargetsReviewed = false;
+    LedgerIntegrity.saveStore(IS_DEMO, store);
+    refreshIntegritySnapshot().then(() => render());
+  };
+
+  document.querySelectorAll("[data-survey-status]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-survey-status");
+      const st = btn.getAttribute("data-status");
+      const store = LedgerIntegrity.loadStore(IS_DEMO);
+      const t = (store.survey.targets || []).find(x => x.id === id);
+      if (!t) return;
+      t.status = st;
+      if (st === "loaded") t.loadedAt = new Date().toISOString();
+      if (st === "reviewed") {
+        t.reviewedAt = new Date().toISOString();
+        if (!t.loadedAt) t.loadedAt = t.reviewedAt;
+      }
+      if (st === "pending") {
+        t.loadedAt = null;
+        t.reviewedAt = null;
+        store.survey.allTargetsReviewed = false;
+      }
+      LedgerIntegrity.saveStore(IS_DEMO, store);
+      refreshIntegritySnapshot().then(() => render());
+    };
+  });
+  document.querySelectorAll("[data-survey-del]").forEach(btn => {
+    btn.onclick = () => {
+      if (!confirm("この調査対象を削除しますか？")) return;
+      const id = btn.getAttribute("data-survey-del");
+      const store = LedgerIntegrity.loadStore(IS_DEMO);
+      store.survey.targets = (store.survey.targets || []).filter(x => x.id !== id);
+      store.survey.allTargetsReviewed = false;
+      LedgerIntegrity.saveStore(IS_DEMO, store);
+      refreshIntegritySnapshot().then(() => render());
+    };
+  });
+
+  const surveyComplete = document.getElementById("integ-survey-complete");
+  if (surveyComplete) surveyComplete.onclick = () => {
+    const store = LedgerIntegrity.loadStore(IS_DEMO);
+    if (store.survey.allTargetsReviewed) {
+      store.survey.allTargetsReviewed = false;
+      store.survey.markedCompleteAt = null;
+      store.survey.markedCompleteBy = "";
+    } else {
+      const pending = (store.survey.targets || []).filter(t => t.status !== "reviewed" && t.status !== "skipped");
+      if (pending.length) {
+        if (!confirm(`まだ確認完了でない対象が ${pending.length} 件あります。それでも「全対象調査完了」にしますか？\n（読込だけ＝完了にはしません。確認完了にしてからが推奨です）`)) return;
+      }
+      if (!(store.survey.targets || []).length) {
+        toast("対象Excelを先に追加してください", "error");
+        return;
+      }
+      store.survey.allTargetsReviewed = true;
+      store.survey.markedCompleteAt = new Date().toISOString();
+      store.survey.markedCompleteBy = state.userDisplayName || state.userShortId || "";
+    }
+    LedgerIntegrity.saveStore(IS_DEMO, store);
+    refreshIntegritySnapshot().then(() => render());
+  };
 }
 
 async function bindTplLabEvents() {
@@ -9727,17 +10183,18 @@ async function bindTplLabEvents() {
   const excelBulkReg = document.getElementById("tpl-excel-bulk-register");
   if (excelBulkReg) excelBulkReg.onclick = async () => {
     const result = state.tplLab.excel && state.tplLab.excel.result;
-    if (!result) return toast("先にExcelを解析してください", "error");
+    if (!result) return toast("先にExcelを読み込んでください", "error");
     const n = collectAutoRegistrableBlocks(result).length;
-    if (!n) return toast("登録可能な客先がありません", "error");
-    if (!confirm(`登録可能な客先 ${n} 件をテンプレートに登録しますか？\n（マスタ・履歴・本番数量は変更しません）`)) return;
+    if (!n) return toast("いま登録できる客先がありません。確認が必要な一覧を見てください", "error");
+    if (!confirm(`問題のない客先 ${n} 件をテンプレートとして登録します。\nマスタ・履歴・伝票の数量は変更しません。\nよろしいですか？`)) return;
     excelBulkReg.disabled = true;
     try {
       const summary = await upsertTemplatesFromAutoRegistrable(result);
       state.tplLab.excel.lastBulkSummary = summary;
       state.tplLab.list = await LedgerTemplateLab.listTemplates();
-      toast(`登録完了: 新規${summary.created} / 更新${summary.updated} / 変更なし${summary.unchanged}`
-        + (summary.protectedSkip ? ` / 検証済スキップ${summary.protectedSkip}` : ""));
+      toast(`登録しました: 新規${summary.created} / 更新${summary.updated} / 変更なし${summary.unchanged}`
+        + (summary.protectedSkip ? ` / 読取検証済のためスキップ${summary.protectedSkip}` : "")
+        + "（まだ読取検証はしていません）");
       render();
     } catch (e) {
       toast(e.message || "一括登録に失敗しました", "error");
@@ -9745,6 +10202,134 @@ async function bindTplLabEvents() {
       excelBulkReg.disabled = false;
     }
   };
+
+  document.querySelectorAll("[data-wb-filter]").forEach(btn => {
+    btn.onclick = () => {
+      state.tplLab.excel = state.tplLab.excel || {};
+      state.tplLab.excel.wbFilter = btn.getAttribute("data-wb-filter") || "review";
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-cust-same]").forEach(btn => {
+    btn.onclick = async () => {
+      const cardKey = btn.getAttribute("data-wb-cust-same");
+      const issueId = btn.getAttribute("data-wb-issue");
+      const sel = Array.from(document.querySelectorAll("select[data-wb-cust-sel]")).find(el =>
+        el.getAttribute("data-wb-cust-sel") === cardKey && el.getAttribute("data-wb-issue") === issueId
+      ) || Array.from(document.querySelectorAll("select[data-wb-cust-sel]")).find(el =>
+        el.getAttribute("data-wb-cust-sel") === cardKey
+      );
+      const master = sel && sel.value;
+      const raw = btn.getAttribute("data-wb-raw") || "";
+      const key = btn.getAttribute("data-wb-alias-key") || excelNormKey(parseCustomerPageLabel(raw).baseName || raw);
+      if (!master) return toast("マスタの客先を一覧から選んでください", "error");
+      if (!key) return toast("Excel側の名称が空です", "error");
+      const map = loadExcelCustomerAliases();
+      map[key] = master;
+      saveExcelCustomerAliases(map);
+      toast(`「${raw || key}」→「${master}」を同じ客先として記憶しました。再解析します`);
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: true });
+      else render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-cust-diff]").forEach(btn => {
+    btn.onclick = () => {
+      toast("一覧から正しいマスタ客先を選び、「同じ客先です」を押してください", "error");
+    };
+  });
+
+  document.querySelectorAll("[data-wb-item-same]").forEach(btn => {
+    btn.onclick = async () => {
+      const cardKey = btn.getAttribute("data-wb-item-same");
+      const issueId = btn.getAttribute("data-wb-issue");
+      const cid = btn.getAttribute("data-wb-cid") || "";
+      const cname = btn.getAttribute("data-wb-cname") || "";
+      const ek = btn.getAttribute("data-wb-ek") || "";
+      const excelName = btn.getAttribute("data-wb-excel") || "";
+      const sel = Array.from(document.querySelectorAll("select[data-wb-item-sel]")).find(el =>
+        el.getAttribute("data-wb-item-sel") === cardKey && el.getAttribute("data-wb-issue") === issueId
+      ) || Array.from(document.querySelectorAll("select[data-wb-item-sel]")).find(el =>
+        el.getAttribute("data-wb-item-sel") === cardKey
+      );
+      const master = sel && sel.value;
+      if (!cid || !ek || !master) return toast("マスタの品目を選んでください", "error");
+      const check = canSaveItemAlias(ek, master, cname);
+      if (!check.ok) return toast(check.reason || "この組み合わせは紐づけできません（R・色・寸法など）", "error");
+      const map = loadExcelItemAliases();
+      if (!map[cid]) map[cid] = {};
+      map[cid][ek] = master;
+      saveExcelItemAliases(map);
+      const g = loadExcelItemGlobalAliases();
+      if (excelName) g[excelNormKey(excelName)] = master;
+      saveExcelItemGlobalAliases(g);
+      toast(`「${excelName}」→「${master}」を同じ品物として記憶しました。再解析します`);
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: true });
+      else render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-hold]").forEach(btn => {
+    btn.onclick = () => {
+      const cardKey = btn.getAttribute("data-wb-hold");
+      const issueId = btn.getAttribute("data-wb-issue");
+      const cards = (state.tplLab.excel && state.tplLab.excel._wbCards) || [];
+      const card = cards.find(c => c.key === cardKey);
+      const iss = card && (card.issues || []).find(x => x.id === issueId);
+      if (!card || !iss) return toast("対象が見つかりません", "error");
+      const d = describeTplIssue(iss);
+      const q = loadTplHoldQueue();
+      q.items = q.items || [];
+      q.items.unshift({
+        id: tplHoldId(),
+        status: "held",
+        createdAt: new Date().toISOString(),
+        groupName: card.groupName || "",
+        customerNameRaw: card.customerNameRaw || "",
+        customerName: card.customerName || "",
+        customerId: card.customerId || "",
+        sheetKey: card.sheetKey || "1",
+        issueId: iss.id,
+        issueKind: iss.kind,
+        issueTitle: d.title,
+        why: d.why,
+        ask: d.ask,
+        nextOk: d.nextOk,
+        excelName: iss.excelName || "",
+        masterName: iss.masterName || ""
+      });
+      saveTplHoldQueue(q);
+      toast("保留しました。別のExcelの登録へ進めます（後から再開できます）");
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-hold-done]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-wb-hold-done");
+      const q = loadTplHoldQueue();
+      q.items = (q.items || []).map(it => it.id === id ? { ...it, status: "done", doneAt: new Date().toISOString() } : it);
+      saveTplHoldQueue(q);
+      toast("保留一覧から外しました");
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-hold-resume]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-wb-hold-resume");
+      const it = (loadTplHoldQueue().items || []).find(x => x.id === id);
+      if (!it) return;
+      state.tplLab.excel = state.tplLab.excel || {};
+      state.tplLab.excel.wbFilter = "review";
+      state.tplLab.excel.wbFocusHoldId = id;
+      toast(`保留内容: ${it.issueTitle || ""}\n確認: ${it.ask || ""}\n→ ${it.nextOk || ""}`.slice(0, 180));
+      render();
+    };
+  });
 
   const excelCopy = document.getElementById("tpl-excel-copy-anon");
   if (excelCopy) excelCopy.onclick = async () => {
@@ -10280,6 +10865,287 @@ async function bindTplLabEvents() {
   requestAnimationFrame(() => drawTplOverlay());
 }
 
+function integrityBadgeHtml(statusKey, opts) {
+  const o = opts || {};
+  const meta = (window.LedgerIntegrity && LedgerIntegrity.STATUS[statusKey])
+    || { label: statusKey || "?", color: "#666", bg: "#eee" };
+  const cls = o.small ? "integ-badge integ-badge-sm" : "integ-badge";
+  const extra = o.attr || "";
+  return `<button type="button" class="${cls}" style="color:${meta.color};background:${meta.bg};border-color:${meta.color}33" ${extra} title="照合状況の詳細">${esc(meta.label)}</button>`;
+}
+
+function integrityItemBadgeHtml(statusKey, opts) {
+  const o = opts || {};
+  const meta = (window.LedgerIntegrity && LedgerIntegrity.ITEM_STATUS[statusKey])
+    || { label: statusKey || "?", color: "#666", bg: "#eee" };
+  const cls = o.small ? "integ-badge integ-badge-sm" : "integ-badge";
+  return `<span class="${cls}" style="color:${meta.color};background:${meta.bg};border-color:${meta.color}33;cursor:default">${esc(meta.label)}</span>`;
+}
+
+async function refreshIntegritySnapshot() {
+  if (!window.LedgerIntegrity) return null;
+  if (window.LedgerTemplateLab && (!state.tplLab.list || !state.tplLab.list.length)) {
+    try { await refreshTplLabList(); } catch (e) { console.warn(e); }
+  }
+  const snap = LedgerIntegrity.computeSnapshot({
+    isDemo: IS_DEMO,
+    customers: state.customers || [],
+    templates: state.tplLab.list || [],
+    customerAliases: loadExcelCustomerAliases(),
+    itemAliases: loadExcelItemAliases(),
+    getItemsForCustomer: (name) => customerItemRows(name).map(p => ({ code: p.code, name: p.name }))
+  });
+  state.integrity.snap = snap;
+  return snap;
+}
+
+function findIntegrityCustomer(keyOrName) {
+  const snap = state.integrity.snap;
+  if (!snap || !snap.customers) return null;
+  return snap.customers.find(r => r.customerKey === keyOrName || r.customerName === keyOrName) || null;
+}
+
+function renderIntegrityDetailPanel(custRow) {
+  if (!custRow) return "";
+  const issues = (custRow.issueIds || []).map(id => (state.integrity.snap.issues || {})[id]).filter(Boolean);
+  const itemHtml = (custRow.items || []).map(it => `
+    <div class="master-row" style="padding:6px 0">
+      <div class="master-row-body">
+        <div class="master-row-title" style="font-size:13px">${esc(it.name)} ${integrityItemBadgeHtml(it.status, { small: true })}</div>
+        <div class="master-row-meta">${it.code ? `コード ${esc(it.code)} · ` : ""}${esc(it.source || "")}</div>
+      </div>
+    </div>`).join("") || `<div class="empty" style="padding:12px">品目の照合行がありません（テンプレ未登録の可能性）</div>`;
+  const issueHtml = issues.map(iss => {
+    const choices = (iss.choices || []).map(ch => {
+      const v = ch.v || ch;
+      const t = ch.t || ch;
+      const sel = iss.answer && iss.answer.choice === v ? "selected" : "";
+      return `<option value="${esc(v)}" ${sel}>${esc(t)}</option>`;
+    }).join("");
+    return `<div class="integ-issue-card" data-integ-issue="${esc(iss.id)}">
+      <div class="iss-id">確認ID: ${esc(iss.id)}</div>
+      <div style="font-weight:700;margin:4px 0">${esc(iss.title || "")}</div>
+      <p style="font-size:12px;margin:0 0 6px;color:#444"><b>なぜ:</b> ${esc(iss.why || "")}</p>
+      <p style="font-size:12px;margin:0 0 8px;color:#444"><b>確認:</b> ${esc(iss.ask || "")}</p>
+      <label class="lbl">回答</label>
+      <select data-integ-choice="${esc(iss.id)}">${choices}<option value="">（未選択）</option></select>
+      <label class="lbl" style="margin-top:6px">正式名称・補足</label>
+      <input type="text" data-integ-formal="${esc(iss.id)}" value="${esc((iss.answer && iss.answer.formalName) || "")}" placeholder="正式名称やメモ">
+      <label class="lbl" style="margin-top:6px">確認者</label>
+      <input type="text" data-integ-by="${esc(iss.id)}" value="${esc((iss.answer && iss.answer.by) || state.userDisplayName || "")}" placeholder="氏名">
+      <div class="row-btns" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn btn-primary" data-integ-answer="${esc(iss.id)}">回答を保存</button>
+        <span style="font-size:11px;color:#7a8a9a">状態: ${esc(iss.status || "open")}${iss.answer && iss.answer.at ? ` · ${esc(String(iss.answer.at).slice(0, 10))}` : ""}</span>
+      </div>
+      <p style="font-size:11px;color:#5a7a90;margin:8px 0 0">回答後: エイリアス登録やテンプレ追記は手動。マスタへの自動書込はしません（Phase I）。</p>
+    </div>`;
+  }).join("") || `<p style="font-size:12px;color:#5a7a90">未解決の確認事項はありません。</p>`;
+
+  return `
+    <div class="detail-overlay" id="integ-detail-overlay">
+      <div class="master-form-panel" style="max-width:560px;max-height:90vh;overflow:auto">
+        <h3>照合状況 — ${esc(custRow.customerName)}</h3>
+        <div class="integ-meta-line">
+          ${integrityBadgeHtml(custRow.status)}
+          <span style="font-size:12px;color:#5a7a90">テンプレ ${custRow.templateCount} · 紙ページ ${custRow.pageCountHave}/${custRow.pageCountExpected}</span>
+          <span style="font-size:11px;color:#7a8a9a">登録${custRow.registered ? "済" : "未"} · 照合${custRow.matched ? "済" : "未"} · 読取検証${custRow.readVerified ? "済" : "未"}（別管理）</span>
+        </div>
+        <h4 style="margin:14px 0 6px;font-size:13px">取扱品目ごとの照合</h4>
+        <div class="master-list" style="max-height:180px;overflow:auto">${itemHtml}</div>
+        <h4 style="margin:14px 0 6px;font-size:13px">確認事項（回答欄）</h4>
+        ${issueHtml}
+        <div class="master-form-actions" style="margin-top:12px">
+          <button type="button" class="btn btn-ghost" id="integ-detail-close" style="background:#f4f3ef;color:#1a1a2e">閉じる</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderIntegritySection() {
+  const snap = state.integrity.snap;
+  if (!snap) {
+    return `<div class="integ-panel"><p>照合状況を計算中…（「再計算」を押してください）</p>
+      <button type="button" class="btn btn-primary" id="integ-recalc">再計算</button></div>`;
+  }
+  const byStatus = {};
+  (snap.customers || []).forEach(r => { byStatus[r.status] = (byStatus[r.status] || 0) + 1; });
+  const survey = snap.survey || { targets: [] };
+  const targets = survey.targets || [];
+  const loadedCount = targets.filter(t => t.status === "loaded" || t.status === "reviewed").length;
+  const reviewedCount = targets.filter(t => t.status === "reviewed" || t.status === "skipped").length;
+  const paperPages = (snap.customers || []).reduce((n, r) => n + (r.pageCountHave || 0), 0);
+  const custWithPaper = (snap.customers || []).filter(r => r.templateCount > 0).length;
+
+  const surveyRows = targets.map(t => `
+    <div class="integ-survey-row" data-survey-id="${esc(t.id)}">
+      <div>
+        <div style="font-weight:700;font-size:13px">${esc(t.label || t.id)}</div>
+        <div style="font-size:11px;color:#5a7a90">グループ: ${esc(t.groupName || "（未設定）")} · 状態: ${esc(t.status || "pending")}${t.fileNameHint ? ` · ファイル目安: ${esc(t.fileNameHint)}` : ""}</div>
+        <div style="font-size:11px;color:#7a8a9a">${esc(t.note || "")}</div>
+      </div>
+      <div class="row-btns" style="gap:4px;flex-wrap:wrap">
+        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="loaded">読込済</button>
+        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="reviewed">確認完了</button>
+        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="pending">未着手</button>
+        <button type="button" class="btn" data-survey-del="${esc(t.id)}" style="color:#993c1d">削除</button>
+      </div>
+    </div>`).join("") || `<p style="font-size:12px;color:#5a7a90;padding:8px">対象Excelが未登録です。下から追加してください。</p>`;
+
+  const ticketRows = window.LedgerIntegrity
+    ? LedgerIntegrity.buildTicketRows(snap, state.integrity.ticketFilter)
+    : [];
+  const openIss = Object.values(snap.issues || {}).filter(i => i && i.status !== "resolved" && i.status !== "excluded");
+  const heldIss = openIss.filter(i => i.status === "held");
+  const answeredIss = Object.values(snap.issues || {}).filter(i => i && (i.status === "answered" || i.status === "resolved"));
+
+  const groupOpts = [...new Set((state.customers || []).flatMap(c => c.groups || (c.group ? [c.group] : [])).filter(Boolean))]
+    .map(g => `<option value="${esc(g)}" ${state.integrity.ticketFilter.groupName === g ? "selected" : ""}>${esc(g)}</option>`)
+    .join("");
+
+  const custListMini = (snap.customers || []).slice(0, 80).map(r => `
+    <div class="master-row" style="padding:6px 0">
+      <div class="master-row-body">
+        <div class="master-row-title" style="font-size:13px">${esc(r.customerName)} ${integrityBadgeHtml(r.status, { small: true, attr: `data-integ-open="${esc(r.customerKey)}"` })}</div>
+        <div class="master-row-meta">紙ページ ${r.pageCountHave}/${r.pageCountExpected} · 確認 ${ (r.issueIds || []).length }件</div>
+      </div>
+    </div>`).join("");
+
+  return `
+    <div class="integ-panel">
+      <h3>マスタ整合性（Phase I・読み取り専用）</h3>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px;line-height:1.5">
+        マスタ・伝票・請求・履歴への書き込みはしません。照合メタは端末内のみ（デモ分離）。移行パックに同梱できます。
+        テンプレ登録済／マスタ照合済／読取検証済は別管理です。半自動登録の本番書込はリハーサル後＋サーバー権限を別途検討します。
+      </p>
+      <div class="integ-stat-grid">
+        <div class="integ-stat"><div class="n">${(snap.customers || []).length}</div><div class="l">客先数</div></div>
+        <div class="integ-stat"><div class="n">${custWithPaper}</div><div class="l">紙テンプレあり客先</div></div>
+        <div class="integ-stat"><div class="n">${paperPages}</div><div class="l">紙台帳ページ数（登録済）</div></div>
+        <div class="integ-stat"><div class="n">${byStatus.matched || 0}</div><div class="l">照合済</div></div>
+        <div class="integ-stat"><div class="n">${(byStatus.item_mismatch || 0) + (byStatus.partial || 0)}</div><div class="l">品目・ページ要確認</div></div>
+        <div class="integ-stat"><div class="n">${byStatus.no_paper_pending || 0}</div><div class="l">紙なし(調査中)</div></div>
+        <div class="integ-stat"><div class="n">${byStatus.no_paper_confirmed || 0}</div><div class="l">紙なし(確認済)</div></div>
+        <div class="integ-stat"><div class="n">${openIss.length}</div><div class="l">未解決の確認ID</div></div>
+      </div>
+      <div class="row-btns" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button type="button" class="btn btn-primary" id="integ-recalc">照合を再計算</button>
+        <button type="button" class="btn" id="integ-ticket-csv">確認票 CSV</button>
+        <button type="button" class="btn" id="integ-ticket-print">確認票を印刷</button>
+      </div>
+    </div>
+
+    <div class="integ-panel">
+      <h3>Excel調査進捗</h3>
+      <p style="font-size:12px;color:#854f0b;margin:0 0 8px;line-height:1.5">
+        「ファイルを読んだ」だけでは調査完了にしません。対象一覧の<strong>確認完了</strong>と、必要なら「全対象の調査完了」を別に付けます。
+        未読込と「調査の結果紙がない」は別状態です。
+      </p>
+      <div class="integ-stat-grid">
+        <div class="integ-stat"><div class="n">${targets.length}</div><div class="l">対象Excel数</div></div>
+        <div class="integ-stat"><div class="n">${loadedCount}</div><div class="l">読込済以上</div></div>
+        <div class="integ-stat"><div class="n">${reviewedCount}</div><div class="l">確認完了</div></div>
+        <div class="integ-stat"><div class="n">${survey.allTargetsReviewed ? "済" : "未"}</div><div class="l">全対象調査完了フラグ</div></div>
+      </div>
+      <div style="background:#fff;border:1px solid #d5e0ea;border-radius:10px;margin-bottom:10px">${surveyRows}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+        <div><label class="lbl">対象ラベル</label><input type="text" id="integ-survey-label" placeholder="例: 医療グループ Excel"></div>
+        <div><label class="lbl">グループ</label><input type="text" id="integ-survey-group" placeholder="例: 医療"></div>
+        <div><label class="lbl">ファイル名の目安</label><input type="text" id="integ-survey-file" placeholder="例: iryo_*.xlsx"></div>
+        <div><label class="lbl">メモ</label><input type="text" id="integ-survey-note" placeholder="任意"></div>
+      </div>
+      <div class="row-btns" style="gap:8px;flex-wrap:wrap">
+        <button type="button" class="master-add" id="integ-survey-add">＋ 対象を追加</button>
+        <button type="button" class="btn" id="integ-survey-complete">${survey.allTargetsReviewed ? "調査完了フラグを解除" : "全対象の調査完了にする"}</button>
+      </div>
+    </div>
+
+    <div class="integ-panel">
+      <h3>確認票の抽出</h3>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+        <div>
+          <label class="lbl">グループ</label>
+          <select id="integ-filter-group"><option value="">（全体）</option>${groupOpts}</select>
+        </div>
+        <div>
+          <label class="lbl">客先名（部分一致）</label>
+          <input type="text" id="integ-filter-customer" value="${esc(state.integrity.ticketFilter.customerName || "")}" placeholder="空＝全体">
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:8px">
+        <input type="checkbox" id="integ-filter-open" ${state.integrity.ticketFilter.openOnly ? "checked" : ""}>
+        未解決のみ
+      </label>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px">抽出 ${ticketRows.length} 件 · 回答済 ${answeredIss.length} · 保留 ${heldIss.length}</p>
+      <div class="row-btns" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <button type="button" class="btn" id="integ-filter-apply">絞り込み反映</button>
+        <button type="button" class="btn" id="integ-ticket-csv-f">この条件で CSV</button>
+        <button type="button" class="btn" id="integ-ticket-print-f">この条件で印刷</button>
+      </div>
+      <div style="max-height:220px;overflow:auto;background:#fff;border:1px solid #d5e0ea;border-radius:10px;padding:8px">
+        ${ticketRows.slice(0, 40).map(r => `<div style="font-size:12px;padding:6px 0;border-bottom:1px solid #eef2f6">
+          <code style="font-size:10px">${esc(r.issueId)}</code> · ${esc(r.customerName)} · ${esc(r.problem)}
+          <div style="color:#5a7a90">${esc(r.ask)}</div>
+        </div>`).join("") || `<div class="empty" style="padding:12px">該当なし</div>`}
+      </div>
+    </div>
+
+    <div class="integ-panel">
+      <h3>客先一覧（印タップで詳細）</h3>
+      <div class="master-list">${custListMini || `<div class="empty" style="padding:12px">客先なし</div>`}</div>
+    </div>
+    <div id="integ-print-root" style="display:none"></div>`;
+}
+
+function downloadIntegrityCsv(rows, filename) {
+  if (!window.LedgerIntegrity) return;
+  const csv = LedgerIntegrity.ticketsToCsv(rows);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename || `integrity-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function printIntegrityTickets(rows) {
+  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>整合性確認票</title>
+    <style>
+      body{font-family:sans-serif;font-size:12px;padding:16px;color:#222}
+      h1{font-size:18px;margin:0 0 8px}
+      .meta{color:#666;margin-bottom:16px}
+      .card{border:1px solid #333;padding:12px;margin:0 0 14px;page-break-inside:avoid}
+      .id{font-family:monospace;font-size:10px;color:#555}
+      .q{margin:6px 0} .lbl{font-weight:700}
+      .ans{border:1px solid #999;min-height:28px;margin:4px 0 8px;padding:4px}
+      .choices{margin:4px 0 8px;line-height:1.6}
+      .sign{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+    </style></head><body>
+    <h1>マスタ整合性 確認票（ネクサス提出用）</h1>
+    <div class="meta">発行: ${esc(new Date().toLocaleString("ja-JP"))} · 件数 ${rows.length} · 書き込みなし（回答は後から端末へ手入力）</div>
+    ${rows.map(r => `
+      <div class="card">
+        <div class="id">確認ID: ${esc(r.issueId)}</div>
+        <div class="q"><span class="lbl">客先:</span> ${esc(r.customerName)}　<span class="lbl">グループ:</span> ${esc(r.groupName || "—")}</div>
+        <div class="q"><span class="lbl">発見した問題:</span> ${esc(r.problem)}</div>
+        <div class="q"><span class="lbl">なぜ問題か:</span> ${esc(r.why)}</div>
+        <div class="q"><span class="lbl">具体的な確認事項:</span> ${esc(r.ask)}</div>
+        <div class="choices"><span class="lbl">回答の選択肢:</span><br>${esc(r.choices)}</div>
+        <div><span class="lbl">選択した回答:</span><div class="ans"></div></div>
+        <div><span class="lbl">正式名称・補足:</span><div class="ans"></div></div>
+        <div class="sign">
+          <div><span class="lbl">確認者:</span><div class="ans"></div></div>
+          <div><span class="lbl">確認日:</span><div class="ans"></div></div>
+        </div>
+        <div class="q"><span class="lbl">回答後の対応:</span> ${esc(r.nextAction)}</div>
+      </div>`).join("")}
+    </body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { toast("印刷ウィンドウを開けませんでした", "error"); return; }
+  w.document.write(html);
+  w.document.close();
+  setTimeout(() => { try { w.print(); } catch {} }, 300);
+}
+
 function renderMasterTab() {
   const fullEdit = canMasterFullEdit();
   const section = fullEdit ? state.masterSection : "items";
@@ -10287,6 +11153,7 @@ function renderMasterTab() {
   const groupSection = section === "groups";
   const itemSection = section === "items";
   const templateSection = section === "templates" && canUseTemplateLab();
+  const integritySection = section === "integrity" && canUseTemplateLab();
   const grouped = customersGrouped();
   const custRows = grouped.map(({ group, customers }) => {
     const rows = customers.map((c, gi) => {
@@ -10294,10 +11161,14 @@ function renderMasterTab() {
       const gName = customerGroupsLabel(c);
       const canUp = gi > 0;
       const canDown = gi < customers.length - 1;
+      const integ = findIntegrityCustomer(c.id || c.name) || findIntegrityCustomer(c.name);
+      const badge = integ
+        ? integrityBadgeHtml(integ.status, { small: true, attr: `data-integ-open="${esc(integ.customerKey)}"` })
+        : `<button type="button" class="integ-badge integ-badge-sm" style="color:#5a7a90;background:#eef2f6" data-integ-open="${esc(c.id || c.name)}" title="照合を計算">照合?</button>`;
       return `<div class="master-row">
       <div class="master-row-body">
-        <div class="master-row-title">${esc(c.name)}</div>
-        <div class="master-row-meta">品目 ${count} 件${c.id ? ` · ID ${esc(c.id)}` : ""} · ${esc(gName)}</div>
+        <div class="master-row-title">${esc(c.name)} ${badge}</div>
+        <div class="master-row-meta">品目 ${count} 件${c.id ? ` · ID ${esc(c.id)}` : ""} · ${esc(gName)}${integ ? ` · 紙ページ ${integ.pageCountHave}/${integ.pageCountExpected}` : ""}</div>
       </div>
       ${fullEdit ? `<div class="master-row-actions">
         <button type="button" class="master-btn master-btn-move" data-master-move="${esc(c.name)}" data-master-move-group="${esc(group)}" data-dir="-1" ${canUp ? "" : "disabled"} aria-label="上へ">↑</button>
@@ -10334,13 +11205,26 @@ function renderMasterTab() {
     : [];
   const totalItems = masterCust ? customerItemRows(masterCust).length : 0;
   const canReorderItems = fullEdit && masterItemReorderEnabled();
+  const integCustForItems = masterCust ? findIntegrityCustomer(masterCust) : null;
+  const itemStatusByKey = new Map();
+  if (integCustForItems && integCustForItems.items) {
+    integCustForItems.items.forEach(it => {
+      if (it && it.key) itemStatusByKey.set(it.key, it.status);
+      if (it && it.name) itemStatusByKey.set(String(it.name), it.status);
+    });
+  }
   const itemRows = filteredItems.map(({ p, index }) => {
     const canUp = canReorderItems && index > 0;
     const canDown = canReorderItems && index < totalItems - 1;
+    const ik = (window.LedgerExcelAnalyze && LedgerExcelAnalyze.normItemKey)
+      ? LedgerExcelAnalyze.normItemKey(p.name)
+      : String(p.name || "");
+    const ist = itemStatusByKey.get(ik) || itemStatusByKey.get(p.name);
+    const ib = ist ? ` ${integrityItemBadgeHtml(ist, { small: true })}` : "";
     return `
     <div class="master-row">
       <div class="master-row-body">
-        <div class="master-row-title">${esc(p.name)}</div>
+        <div class="master-row-title">${esc(p.name)}${ib}</div>
         <div class="master-row-meta">${p.yomi ? `読み ${esc(p.yomi)} · ` : ""}${p.code ? `コード ${esc(p.code)}` : "コードなし"}</div>
       </div>
       ${fullEdit ? `<div class="master-row-actions">
@@ -10365,14 +11249,17 @@ function renderMasterTab() {
   const note = "客先・グループ・品目を管理できます。伝票アプリのマスタは変更しません。";
 
   let body = "";
-  if (templateSection) {
+  if (integritySection) {
+    body = renderIntegritySection();
+  } else if (templateSection) {
     body = renderTplLabSection();
   } else if (customerSection) {
     body = `
       <div class="master-toolbar-actions">
         <button type="button" class="master-add" id="master-add-customer">＋ 客先を追加</button>
         <button type="button" class="btn" id="master-sort-customers">名前順に並べ替え</button>
-        <span style="font-size:12px;color:#666">↑↓でグループ内の順番を変更（伝票アプリと共有）</span>
+        <button type="button" class="btn" id="integ-recalc-master">照合印を更新</button>
+        <span style="font-size:12px;color:#666">↑↓でグループ内の順番を変更（伝票アプリと共有）· 印はマスタ非書込</span>
       </div>
       <div class="master-list">${custRows || `<div class="empty" style="padding:24px">客先がありません</div>`}</div>`;
   } else if (groupSection) {
@@ -10383,10 +11270,15 @@ function renderMasterTab() {
       </div>
       <div class="master-list">${groupRows || `<div class="empty" style="padding:24px">グループがありません</div>`}</div>`;
   } else {
+    const integHint = integCustForItems
+      ? `<div class="integ-meta-line" style="margin:0 0 8px">${integrityBadgeHtml(integCustForItems.status, { attr: `data-integ-open="${esc(integCustForItems.customerKey)}"` })}
+        <span style="font-size:12px;color:#5a7a90">紙ページ ${integCustForItems.pageCountHave}/${integCustForItems.pageCountExpected} · 印タップで確認事項</span></div>`
+      : "";
     body = `
       <div class="master-toolbar">
         <select id="master-cust-select">${state.customers.length ? custOpts : `<option value="">客先がありません</option>`}</select>
       </div>
+      ${integHint}
       <div style="display:grid;grid-template-columns:130px 1fr;gap:8px;margin:10px 0 6px">
         <div>
           <label class="lbl">行</label>
@@ -10414,6 +11306,10 @@ function renderMasterTab() {
       <div class="master-list cols" style="margin-top:10px;--master-cols:${state.masterItemCols};--mz:${state.masterItemZoom}">${itemRows || `<div class="empty master-empty" style="padding:24px">${esc(itemEmptyMsg)}</div>`}</div>`;
   }
 
+  const detailOverlay = state.integrity.detailCustomerKey
+    ? renderIntegrityDetailPanel(findIntegrityCustomer(state.integrity.detailCustomerKey))
+    : "";
+
   return `
     <div class="card" style="margin-bottom:12px">
       <p class="sync-note" style="margin:0 0 10px">${note}</p>
@@ -10422,9 +11318,11 @@ function renderMasterTab() {
         <button type="button" class="master-subtab${groupSection ? " active" : ""}" data-master-section="groups">グループ</button>
         <button type="button" class="master-subtab${itemSection ? " active" : ""}" data-master-section="items">品目</button>
         ${canUseTemplateLab() ? `<button type="button" class="master-subtab${templateSection ? " active" : ""}" data-master-section="templates">台帳テンプレート管理</button>` : ""}
+        ${canUseTemplateLab() ? `<button type="button" class="master-subtab${integritySection ? " active" : ""}" data-master-section="integrity">整合性</button>` : ""}
       </div>` : ""}
       ${body}
-    </div>`;
+    </div>
+    ${detailOverlay}`;
 }
 
 function renderMasterForm() {
@@ -11173,12 +12071,16 @@ function render() {
           try { await refreshTplLabList(); } catch (e) { console.warn(e); }
           state.tplLab.view = "list";
         }
+        if (state.masterSection === "integrity" || state.masterSection === "customers" || state.masterSection === "items") {
+          try { await refreshIntegritySnapshot(); } catch (e) { console.warn(e); }
+        }
         render();
       };
     });
     if (state.masterSection === "templates") {
       bindTplLabEvents().catch(e => console.warn(e));
     }
+    bindIntegrityEvents();
     const addCust = document.getElementById("master-add-customer");
     if (addCust) addCust.onclick = () => openMasterCustomerForm("add");
     const sortCust = document.getElementById("master-sort-customers");

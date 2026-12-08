@@ -108,7 +108,9 @@ Cursor ルール: `ledger-minimal-ops.mdc`（常時適用）／品目R規則: `l
 | 客先エイリアス／品目エイリアス／グローバル辞書 | localStorage |
 | 共通レイアウトID | パックの `sharedLayout`（幾何は各テンプレ） |
 
-復元の既定: **既存を上書きしない**（同一 templateId／同一客先はスキップ、エイリアスは空欄のみ追加）。品目エイリアスは復元時に R・色・寸法ルールで再検証し不正を除外。単体テンプレ JSON も従来どおり復元可（パックなら自動判別）。
+復元の既定: **既存を上書きしない**（同一 templateId／同一客先×ページ(sheetKey)はスキップ、エイリアスは空欄のみ追加）。別ページは別テンプレとして保持可。品目エイリアスは復元時に R・色・寸法ルールで再検証し不正を除外。単体テンプレ JSON も従来どおり復元可（パックなら自動判別）。
+
+**デモ／本番のテンプレ保存（v135〜）:** IndexedDB は本番 `nexus-ledger-templates` とデモ `nexus-ledger-templates-demo` を分離。エイリアス localStorage も `*_demo_v1`。デモ開始時に本番を削除・複製しない。登録済（`labMeta.registeredAt`）と読取検証済（`readVerifiedAt`）は別フラグ。
 
 ### 伝票正本と総合試験（2026-12-07）
 

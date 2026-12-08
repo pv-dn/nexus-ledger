@@ -44,20 +44,75 @@
       .toLowerCase();
   }
 
+  /**
+   * 客先名末尾のページ印（1/2・２／２ 等）を分離。
+   * 照合キーからは除去するが、元名称とページ情報は保持する。
+   */
+  function parseCustomerPageLabel(text) {
+    const original = String(text || "").trim();
+    if (!original) {
+      return {
+        original: "",
+        baseName: "",
+        pageIndex: 1,
+        pageCount: 1,
+        sheetKey: "1",
+        hasPageMark: false
+      };
+    }
+    const nfkc = original.normalize("NFKC");
+    const re = /[\s　]*[（(]?\s*([0-9]{1,2})\s*[\/／\-－]\s*([0-9]{1,2})\s*[)）]?\s*$/;
+    const m = nfkc.match(re);
+    if (!m) {
+      return {
+        original,
+        baseName: original,
+        pageIndex: 1,
+        pageCount: 1,
+        sheetKey: "1",
+        hasPageMark: false
+      };
+    }
+    const pageIndex = Math.max(1, parseInt(m[1], 10) || 1);
+    const pageCount = Math.max(pageIndex, parseInt(m[2], 10) || pageIndex);
+    // original 上の末尾位置は NFKC 後の長さ差で近似（全角数字など）
+    let baseName = original;
+    const rawTail = original.match(/[\s　]*[（(]?\s*[0-9０-９]{1,2}\s*[\/／\-－]\s*[0-9０-９]{1,2}\s*[)）]?\s*$/);
+    if (rawTail) baseName = original.slice(0, rawTail.index).trim();
+    else baseName = nfkc.slice(0, m.index).trim();
+    return {
+      original,
+      baseName: baseName || original,
+      pageIndex,
+      pageCount,
+      sheetKey: `${pageIndex}/${pageCount}`,
+      hasPageMark: true
+    };
+  }
+
   function cellStr(v) {
     if (v == null || v === "") return "";
     if (typeof v === "object" && v.w != null) return String(v.w).trim();
     return String(v).trim();
   }
 
-  /** customerIndex: Map<normKey, customer[]> */
+  /** customerIndex: Map<normKey, customer[]> — ページ印付きはベース名でも照合 */
   function resolveCustomer(customerIndex, text) {
-    const k = normKey(text);
-    if (!k) return { hit: null, ambiguous: false, hitCount: 0, key: "" };
-    const hits = customerIndex.get(k) || [];
-    if (hits.length === 1) return { hit: hits[0], ambiguous: false, hitCount: 1, key: k };
-    if (hits.length > 1) return { hit: null, ambiguous: true, hitCount: hits.length, key: k };
-    return { hit: null, ambiguous: false, hitCount: 0, key: k };
+    const page = parseCustomerPageLabel(text);
+    const keys = [];
+    const kFull = normKey(page.original);
+    const kBase = normKey(page.baseName);
+    if (kFull) keys.push(kFull);
+    if (kBase && kBase !== kFull) keys.push(kBase);
+    if (!keys.length) {
+      return { hit: null, ambiguous: false, hitCount: 0, key: "", page };
+    }
+    for (const k of keys) {
+      const hits = customerIndex.get(k) || [];
+      if (hits.length === 1) return { hit: hits[0], ambiguous: false, hitCount: 1, key: k, page };
+      if (hits.length > 1) return { hit: null, ambiguous: true, hitCount: hits.length, key: k, page };
+    }
+    return { hit: null, ambiguous: false, hitCount: 0, key: keys[0] || "", page };
   }
 
   /** 値の文字種プロファイル（実テキストは出さない） */
@@ -422,9 +477,11 @@
       top0 = Math.max(0, top0);
       const unlabeledCandidates = [];
 
+      let customerPageMeta = parseCustomerPageLabel("");
       const tryAssign = (text, source) => {
         const res = resolveCustomer(customerIndex, text);
         customerNameRaw = text;
+        customerPageMeta = res.page || parseCustomerPageLabel(text);
         normHitCount = res.hitCount;
         if (res.ambiguous) {
           customerAmbiguous = true;
@@ -487,13 +544,22 @@
         // 最長の非見出しを代表値に（表示・診断用。自動確定はしない）
         customerNameRaw = unlabeledCandidates.slice().sort((a, b) => b.length - a.length)[0];
         customerSource = customerSource || "band-text+nohit";
+        customerPageMeta = parseCustomerPageLabel(customerNameRaw);
       }
       if (!customerId) customerName = "";
 
+      if (!customerPageMeta || !(customerPageMeta.original || customerPageMeta.baseName)) {
+        customerPageMeta = parseCustomerPageLabel(customerNameRaw || "");
+      }
       return {
         groupName,
         customerName,
         customerNameRaw,
+        customerNameBase: customerPageMeta.baseName || customerNameRaw || "",
+        pageIndex: customerPageMeta.pageIndex,
+        pageCount: customerPageMeta.pageCount,
+        sheetKey: customerPageMeta.sheetKey,
+        hasPageMark: !!customerPageMeta.hasPageMark,
         customerId,
         customerSource,
         customerAmbiguous,
@@ -704,6 +770,11 @@
         groupName: meta.groupName || "",
         customerName: customerMatched ? meta.customerName : "",
         customerNameRaw: meta.customerNameRaw || "",
+        customerNameBase: meta.customerNameBase || meta.customerNameRaw || "",
+        pageIndex: meta.pageIndex || 1,
+        pageCount: meta.pageCount || 1,
+        sheetKey: meta.sheetKey || "1",
+        hasPageMark: !!meta.hasPageMark,
         customerId: meta.customerId,
         customerMatched,
         customerSource: meta.customerSource || "",
@@ -768,15 +839,18 @@
       customerIndex.get(k).push(c);
     });
     // エイリアス: Excel表記キー → マスタ客先（一意のときだけ index に載せる）
+    // ページ印付きキーはベース名キーも載せる（照合用。元表記はブロック側で保持）
     Object.entries(aliases).forEach(([excelKey, masterName]) => {
       const mk = normKey(masterName);
       const hits = customerIndex.get(mk) || [];
       if (hits.length !== 1) return;
-      const ek = normKey(excelKey);
-      if (!ek || ek === mk) return;
-      const existing = customerIndex.get(ek) || [];
-      // 既存マスタ名と衝突するキーには載せない（曖昧化防止）
-      if (existing.length === 0) customerIndex.set(ek, [hits[0]]);
+      const page = parseCustomerPageLabel(excelKey);
+      const keys = [normKey(excelKey), normKey(page.baseName)].filter(Boolean);
+      keys.forEach(ek => {
+        if (!ek || ek === mk) return;
+        const existing = customerIndex.get(ek) || [];
+        if (existing.length === 0) customerIndex.set(ek, [hits[0]]);
+      });
     });
     const allItemKeys = new Set();
     customers.forEach(c => {
@@ -1086,6 +1160,7 @@
     buildAnonymousDiagnosticReport,
     detectBlocks2D,
     normKey,
+    parseCustomerPageLabel,
     normItemKey,
     itemRentalFlag,
     itemsRentalCompatible,

@@ -5,15 +5,33 @@
  * - 実データは利用者がアプリ内で取り込む前提（このファイルに実名を書かない）
  */
 (function (global) {
-  const DB_NAME = "nexus-ledger-templates";
+  /** 本番とデモで DB を分ける（既存本番は触らず、デモは空の別DBから開始。複製しない） */
+  const DB_NAME_PROD = "nexus-ledger-templates";
+  const DB_NAME_DEMO = "nexus-ledger-templates-demo";
+  let _dbName = DB_NAME_PROD;
+  let _storageScope = "prod";
   const DB_VERSION = 1;
   const STORE_TPL = "templates";
   const STORE_IMG = "images";
   const STORE_META = "meta";
 
+  /**
+   * @param {{ demo?: boolean }} opts
+   * demo=true → 別DB。本番データの削除・コピーは行わない。
+   */
+  function configureStorage(opts) {
+    const demo = !!(opts && opts.demo);
+    _dbName = demo ? DB_NAME_DEMO : DB_NAME_PROD;
+    _storageScope = demo ? "demo" : "prod";
+    return { dbName: _dbName, storageScope: _storageScope };
+  }
+
+  function getDbName() { return _dbName; }
+  function getStorageScope() { return _storageScope; }
+
   function openDb() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      const req = indexedDB.open(_dbName, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_TPL)) db.createObjectStore(STORE_TPL, { keyPath: "templateId" });
@@ -40,22 +58,73 @@
   /** Excel一括・複数客先で共有する幾何（PAPER_FORM 相当）。紙校正後に差し替え可 */
   const SHARED_LAYOUT_ID = "shared_paper_form_v1";
 
-  function contentKeyFromParts(customerId, layoutFingerprint, rows) {
+  /** レガシー1枚テンプレ互換。sheetKey 未設定は "1" */
+  function normalizeSheetFields(tpl) {
+    if (!tpl || typeof tpl !== "object") return tpl;
+    if (!tpl.page || typeof tpl.page !== "object") tpl.page = { aspect: 0.8129 };
+    const p = tpl.page;
+    const idx = Number(p.pageIndex);
+    const cnt = Number(p.pageCount);
+    p.pageIndex = Number.isFinite(idx) && idx >= 1 ? Math.floor(idx) : 1;
+    p.pageCount = Number.isFinite(cnt) && cnt >= 1 ? Math.floor(cnt) : 1;
+    let sk = String(p.sheetKey || "").trim();
+    if (!sk) {
+      sk = (p.pageCount > 1 || (p.hasPageMark === true))
+        ? `${p.pageIndex}/${p.pageCount}`
+        : "1";
+    }
+    p.sheetKey = sk;
+    if (typeof p.hasPageMark !== "boolean") {
+      p.hasPageMark = sk.includes("/");
+    }
+    if (p.customerNameRaw == null) p.customerNameRaw = "";
+    if (p.customerNameBase == null) p.customerNameBase = String(tpl.customerLabel || "").trim();
+    return tpl;
+  }
+
+  function sheetKeyOf(tpl) {
+    normalizeSheetFields(tpl);
+    return String((tpl && tpl.page && tpl.page.sheetKey) || "1");
+  }
+
+  function contentKeyFromParts(customerId, layoutFingerprint, rows, sheetKey) {
     const items = (rows || [])
       .filter(r => r && r.enabled)
       .map(r => [String(r.printedName || ""), String(r.itemCode || ""), String(r.itemLabel || "")]);
     return JSON.stringify({
       customerId: String(customerId || ""),
+      sheetKey: String(sheetKey || "1"),
       fp: String(layoutFingerprint || ""),
       items
     });
   }
 
+  /** @deprecated 互換: 先頭1件。複数ページ時は listByCustomerId を使う */
   async function findByCustomerId(customerId) {
+    const list = await listByCustomerId(customerId);
+    return list[0] || null;
+  }
+
+  async function listByCustomerId(customerId) {
     const idStr = String(customerId || "");
-    if (!idStr) return null;
+    if (!idStr) return [];
     const list = await listTemplates();
-    return list.find(t => String(t.customerId) === idStr) || null;
+    return list
+      .filter(t => String(t.customerId) === idStr)
+      .map(normalizeSheetFields)
+      .sort((a, b) => {
+        const ai = Number(a.page && a.page.pageIndex) || 1;
+        const bi = Number(b.page && b.page.pageIndex) || 1;
+        return ai - bi || String(a.templateId).localeCompare(String(b.templateId));
+      });
+  }
+
+  async function findByCustomerSheet(customerId, sheetKey) {
+    const idStr = String(customerId || "");
+    const sk = String(sheetKey || "1");
+    if (!idStr) return null;
+    const list = await listByCustomerId(idStr);
+    return list.find(t => sheetKeyOf(t) === sk) || null;
   }
 
   function defaultFromPaperForm(paperForm) {
@@ -71,7 +140,13 @@
       page: {
         aspect: Number(pf.aspect) || 0.8129,
         widthPx: null,
-        heightPx: null
+        heightPx: null,
+        pageIndex: 1,
+        pageCount: 1,
+        sheetKey: "1",
+        hasPageMark: false,
+        customerNameRaw: "",
+        customerNameBase: ""
       },
       regions: {
         group: pf.group ? { ...pf.group } : { x: 0, y: 0, w: 0.296, h: 0.06 },
@@ -154,6 +229,7 @@
 
   async function putTemplate(tpl) {
     const db = await openDb();
+    normalizeSheetFields(tpl);
     tpl.updatedAt = new Date().toISOString();
     if (!tpl.createdAt) tpl.createdAt = tpl.updatedAt;
     const tx = db.transaction(STORE_TPL, "readwrite");
@@ -172,7 +248,7 @@
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return rec;
+    return rec ? normalizeSheetFields(rec) : null;
   }
 
   async function listTemplates() {
@@ -184,7 +260,9 @@
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return list.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return list
+      .map(normalizeSheetFields)
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   }
 
   async function deleteTemplate(templateId, { deleteOrphanImage = true } = {}) {
@@ -263,28 +341,32 @@
 
   /**
    * @param {object} bundle
-   * @param {{ mode?: "skip"|"replace", protectByCustomer?: boolean }} [opts]
+   * @param {{ mode?: "skip"|"replace", protectByCustomer?: boolean, protectByCustomerSheet?: boolean }} [opts]
    *   mode=skip: 同一 templateId があれば何もしない（既定・既存保護）
    *   mode=replace: 上書き
-   *   protectByCustomer: 同一 customerId の別 template があるときも skip（既定 true）
+   *   protectByCustomerSheet: 同一 customerId+sheetKey の別 template があるとき skip（既定 true）
+   *   protectByCustomer: 旧互換。true のときもシート単位保護に寄せる（別ページは許容）
    */
   async function importBundle(bundle, opts) {
     if (!bundle || bundle.format !== "nexus-ledger-template-bundle") {
       throw new Error("未知のバックアップ形式です");
     }
     const mode = (opts && opts.mode) || "skip";
-    const protectByCustomer = !opts || opts.protectByCustomer !== false;
+    const protectByCustomerSheet = !opts
+      || opts.protectByCustomerSheet !== false
+      || opts.protectByCustomer !== false;
     const tpl = bundle.template;
     if (!tpl || !tpl.templateId) throw new Error("テンプレートが不正です");
+    normalizeSheetFields(tpl);
 
     const existingById = await getTemplate(tpl.templateId);
     if (existingById && mode === "skip") {
       return { template: existingById, status: "skipped_id" };
     }
-    if (protectByCustomer && tpl.customerId) {
-      const byCust = await findByCustomerId(tpl.customerId);
-      if (byCust && byCust.templateId !== tpl.templateId && mode === "skip") {
-        return { template: byCust, status: "skipped_customer" };
+    if (protectByCustomerSheet && tpl.customerId) {
+      const bySheet = await findByCustomerSheet(tpl.customerId, sheetKeyOf(tpl));
+      if (bySheet && bySheet.templateId !== tpl.templateId && mode === "skip") {
+        return { template: bySheet, status: "skipped_customer_sheet" };
       }
     }
 
@@ -315,7 +397,14 @@
   }
 
   async function importBundles(bundles, opts) {
-    const results = { added: 0, replaced: 0, skipped_id: 0, skipped_customer: 0, errors: [] };
+    const results = {
+      added: 0,
+      replaced: 0,
+      skipped_id: 0,
+      skipped_customer: 0,
+      skipped_customer_sheet: 0,
+      errors: []
+    };
     for (const b of bundles || []) {
       try {
         const r = await importBundle(b, opts);
@@ -323,6 +412,7 @@
         if (st === "added") results.added += 1;
         else if (st === "replaced") results.replaced += 1;
         else if (st === "skipped_id") results.skipped_id += 1;
+        else if (st === "skipped_customer_sheet") results.skipped_customer_sheet += 1;
         else if (st === "skipped_customer") results.skipped_customer += 1;
       } catch (e) {
         results.errors.push(String(e && e.message || e));
@@ -402,10 +492,19 @@
   }
 
   global.LedgerTemplateLab = {
-    DB_NAME,
+    DB_NAME_PROD,
+    DB_NAME_DEMO,
+    get DB_NAME() { return _dbName; },
+    configureStorage,
+    getDbName,
+    getStorageScope,
     SHARED_LAYOUT_ID,
     contentKeyFromParts,
+    normalizeSheetFields,
+    sheetKeyOf,
     findByCustomerId,
+    listByCustomerId,
+    findByCustomerSheet,
     defaultFromPaperForm,
     ensureRows,
     putImage,

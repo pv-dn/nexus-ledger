@@ -13,6 +13,9 @@
     "verify:e2e-rail": "node scripts/verify-e2e-rail-layout.mjs",
     "verify:e2e-scan-accum": "node scripts/verify-e2e-scan-accum.mjs",
     "verify:e2e-scan-wait": "node scripts/verify-e2e-scan-wait.mjs",
+    "verify:phase01": "node scripts/verify-phase01-page-safe.mjs && node scripts/verify-excel-alias-candidates.mjs",
+    "verify:phase02": "node scripts/verify-phase02-workbench.mjs",
+    "verify:phase-i": "node scripts/verify-phase-i-integrity.mjs",
     "predeploy": "node scripts/predeploy-check.mjs",
     "deploy:gate": "node scripts/deploy-ledger-gate.mjs"
   },

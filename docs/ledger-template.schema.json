@@ -67,6 +67,32 @@
           "type": "integer",
           "minimum": 1,
           "description": "登録時ブランク画像の高さ（参考）"
+        },
+        "pageIndex": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "台帳の何枚目か（1始まり）。未印字の既存は1"
+        },
+        "pageCount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "同一客先の総枚数。未印字の既存は1"
+        },
+        "sheetKey": {
+          "type": "string",
+          "description": "客先内一意キー。例: 1 または 1/2。照合用に客先名から分離"
+        },
+        "hasPageMark": {
+          "type": "boolean",
+          "description": "Excel/印字に n/m があったか"
+        },
+        "customerNameRaw": {
+          "type": "string",
+          "description": "ページ印を含む元の客先表記（照合では使わない保持用）"
+        },
+        "customerNameBase": {
+          "type": "string",
+          "description": "ページ印除去後の客先名（照合・表示用）"
         }
       }
     },
@@ -184,7 +210,12 @@
         "readVerifiedAt": {
           "type": ["string", "null"],
           "format": "date-time",
-          "description": "試験読取で検証済みにした日時。null=登録のみ"
+          "description": "試験読取で検証済みにした日時。登録済とは別。null=未検証"
+        },
+        "registeredAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "テンプレ登録日時。読取検証前でもセット可"
         }
       }
     },

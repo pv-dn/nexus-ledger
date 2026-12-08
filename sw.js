@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v134-scan-wait";
+const CACHE_NAME = "nexus-ledger-v137-phase-i-integrity";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -10,12 +10,13 @@ const SHELL = [
   "./paper-scanner.js",
   "./ledger-template-lab.js",
   "./ledger-excel-analyze.js",
+  "./ledger-integrity.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261207-v134-scan-wait";
+const SW_BUILD = "20261208-v137-phase-i-integrity";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;
