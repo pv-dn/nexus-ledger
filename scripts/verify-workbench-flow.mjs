@@ -1,5 +1,5 @@
 /**
- * 登録作業台フロー（v140）— 状態一覧・確認モーダル文言・判断ストア
+ * 登録作業台フロー（v140/v141）— 状態一覧・確認モーダル・登録道筋
  */
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -83,6 +83,9 @@ try {
   assert(html.includes("今回の登録対象から外す") || true, "exclude label present in bundle");
   assert(html.includes("data-wb-open-confirm"), "confirm flow hooks");
   assert(html.includes("wbDecisions") || html.includes("loadTplWbDecisions"), "migration pack field");
+  assert(html.includes("wb-steps") || html.includes("試験読取で検証"), "4-step path UI");
+  assert(html.includes("data-wb-open-master-draft") || html.includes("data-wb-goto-test"), "bridge to master/test");
+  assert(html.includes("どうすれば登録") || html.includes("wb-resolve"), "resolve copy block");
 
 } catch (e) {
   failed += 1;

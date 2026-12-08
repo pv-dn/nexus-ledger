@@ -46,11 +46,14 @@ try {
 
   // マスタ → テンプレ → Excel作業台
   await page.getByText("マスタ", { exact: true }).first().click();
-  await page.waitForTimeout(500);
   const tplTab = page.locator('button.master-subtab[data-master-section="templates"]');
+  try {
+    await tplTab.waitFor({ state: "visible", timeout: 15000 });
+  } catch (_) { /* assert below */ }
   assert(await tplTab.count() > 0, "templates subtab visible");
   await tplTab.click();
-  await page.waitForTimeout(600);
+  await page.locator("#tpl-excel-open").waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(300);
 
   const openBtn = page.locator("#tpl-excel-open");
   assert(await openBtn.count() > 0, "excel workbench entry exists");

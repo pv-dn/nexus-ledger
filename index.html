@@ -396,6 +396,20 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .wb-actions .btn-primary,.wb-actions .master-add{flex:1 1 180px}
 .wb-reg-bar{margin-top:14px;padding-top:12px;border-top:1px dashed var(--wb-line);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .wb-reg-bar .master-add{min-height:52px;font-size:16px;flex:1 1 240px}
+.wb-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 16px}
+@media(max-width:900px){.wb-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.wb-step{border:1px solid var(--wb-line);border-radius:12px;padding:10px 12px;background:#fff;min-height:72px}
+.wb-step.is-now{border-color:#0b5cab;box-shadow:inset 0 0 0 1px #0b5cab;background:#f3f8fd}
+.wb-step.is-done{border-color:#9fd5b5;background:#f7fbf8}
+.wb-step .s-n{font-size:11px;font-weight:800;color:var(--wb-muted);letter-spacing:.04em}
+.wb-step.is-now .s-n{color:#0b5cab}
+.wb-step .s-t{font-size:14px;font-weight:800;margin-top:4px;line-height:1.35}
+.wb-step .s-d{font-size:12px;color:var(--wb-muted);margin-top:4px;line-height:1.4;font-weight:600}
+.wb-resolve{margin:8px 0 0;padding:10px 12px;border-radius:10px;background:#f7fafc;border:1px solid #e2eaf1}
+.wb-resolve dt{font-size:11px;font-weight:800;color:var(--wb-muted);margin:0}
+.wb-resolve dd{font-size:13px;margin:2px 0 8px;line-height:1.45;font-weight:600;color:var(--wb-ink)}
+.wb-resolve dd:last-child{margin-bottom:0}
+.wb-next-banner{margin:0 0 14px;padding:12px 14px;border-radius:12px;background:#eef6ff;border:1px solid #c5daf0;font-size:14px;font-weight:700;line-height:1.45}
 .integ-meta-line{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
 .integ-panel{border:1px solid #c5d6e4;border-radius:12px;padding:12px;background:#f8fbfd;margin-bottom:12px}
 .integ-panel h3{margin:0 0 8px;font-size:15px}
@@ -691,7 +705,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261208-v140-workbench-flow";
+const APP_BUILD = "20261208-v141-register-path";
 /** 復旧基準: v135 Phase0+1（デモ分離・客先×ページ・照合安全化） */
 const RECOVERY_BASELINE = { build: "20261208-v135-phase01-page-safe", note: "Phase2作業台前の復旧基準" };
 const TPL_HOLD_KEY = IS_DEMO ? "lg_tpl_hold_queue_demo_v1" : "lg_tpl_hold_queue_v1";
@@ -7055,7 +7069,17 @@ async function submitMasterForm() {
     }
     await persistLedgerMaster();
     state.masterForm = null;
-    toast("保存しました");
+    const draft = state.tplLab && state.tplLab.excel && state.tplLab.excel.pendingMasterDraft;
+    const itemHint = state.tplLab && state.tplLab.excel && state.tplLab.excel.pendingItemHint;
+    if (draft || itemHint) {
+      if (state.tplLab.excel) {
+        state.tplLab.excel.pendingMasterDraft = null;
+        state.tplLab.excel.pendingItemHint = null;
+      }
+      toast("マスタを保存しました。次は作業台で「もう一度照合する」→ テンプレ登録 → 試験読取です");
+    } else {
+      toast("保存しました");
+    }
     render();
   } catch (e) {
     console.error(e);
@@ -9436,7 +9460,7 @@ function describeTplIssue(issue) {
       ask: master
         ? `この2つは同じ客先ですか？\n・Excel: ${excel}\n・マスタ候補: ${master}`
         : `Excelの「${excel}」は、マスタのどの客先と同じですか？（別の名称で登録されていないかも確認）`,
-      nextOk: "「同じ客先です」を選ぶと紐づけを覚え、自動で再解析します。",
+      nextOk: "右でマスタを選んで「紐づける」→ 再照合 → 「登録できる」になったらテンプレート登録 → 試験読取。",
       blocker: true
     };
   }
@@ -9447,7 +9471,7 @@ function describeTplIssue(issue) {
         ? `Excelに「${excel}」とありますが、マスタの客先名と一致しませんでした。`
         : "Excelの客先名欄から読み取れる名称がありませんでした。",
       ask: "現在も取引のある客先ですか？　別の名称でマスタに登録されていませんか？",
-      nextOk: "マスタ側の正式名が分かったら「同じ客先です」で紐づけてください。分からなければ保留できます。",
+      nextOk: "既存なら紐づけ。無いなら「新規登録を準備」→ マスタ画面で客先登録 → 再照合 → テンプレ登録 → 試験読取。単価は推測しません。",
       blocker: true
     };
   }
@@ -9455,17 +9479,17 @@ function describeTplIssue(issue) {
     return {
       title: "客先名の候補が複数あります",
       why: `「${excel}」に近いマスタ客先が複数あり、自動では決められません。`,
-      ask: "正しいマスタ客先はどれですか？",
-      nextOk: "一覧から選んで「同じ客先です」とすると記憶し、再解析します。",
+      ask: "正しいマスタ客先はどれですか？（店舗名・本店／別館の取り違えに注意）",
+      nextOk: "正しい1件を選んで紐づけ → 再照合 → テンプレ登録 → 試験読取。",
       blocker: true
     };
   }
   if (kind === "tensu_missing") {
     return {
       title: "点数欄が見つかりません",
-      why: "手書き数量を入れる列（点数）をExcelの見出しから検出できませんでした。",
+      why: "手書き数量を入れる列（点数）をExcelの見出しから検出できませんでした。登録してもスキャンで数量が取れません。",
       ask: "手書きの数量を記入する欄はどこですか？（洗い・仕上げ・包装の列は読み取りません）",
-      nextOk: "Excelの点数見出しを直してから、もう一度ファイルを読み込んでください。",
+      nextOk: "紙／Excelの点数見出しを直す → 「もう一度照合する」→ 登録できる状態へ。",
       blocker: true
     };
   }
@@ -9473,17 +9497,17 @@ function describeTplIssue(issue) {
     return {
       title: "品目名の表記が違います",
       why: `Excelの「${excel}」とマスタの「${master || "（候補）"}」は表記が異なります（自動では同一と断定していません）。`,
-      ask: "この2つの品名は同じ品物ですか？",
-      nextOk: "同じなら「同じ品物です」で覚えます（R・色・寸法が違う場合は覚えません）。",
+      ask: "この2つの品名は同じ品物ですか？（R・色・寸法が違う場合は別物です）",
+      nextOk: "同じなら紐づけ → 再照合 → テンプレ登録。違うなら紙修正かマスタ側の品目を確認。",
       blocker: true
     };
   }
   if (kind === "item_not_in_customer") {
     return {
       title: "この客先の品目マスタにありません",
-      why: `「${excel}」は全体の品目にはありますが、この客先の品目一覧にはありません。`,
-      ask: "この客先で現在も取り扱っている品目ですか？　客先別品目マスタへの登録漏れではありませんか？",
-      nextOk: "マスタへ品目を追加したあと、Excelを再読込してください（アプリはマスタを書き換えません）。",
+      why: `「${excel}」は全体の品目にはありますが、この客先の品目一覧にはありません。テンプレに載せられません。`,
+      ask: "この客先で現在も取り扱っている品目ですか？　客先別品目への登録漏れではありませんか？",
+      nextOk: "既存マスタ画面でこの客先に品目を追加（単価は手入力）→ 再照合 → テンプレ登録。アプリから単価は推測しません。",
       blocker: true
     };
   }
@@ -9492,16 +9516,16 @@ function describeTplIssue(issue) {
       title: "品目マスタに見つかりません",
       why: `「${excel}」に一致する品目がマスタにありません。`,
       ask: "この品目は現在も使っていますか？　別の正式名称でマスタ登録されていませんか？",
-      nextOk: "正式名が分かれば「同じ品物です」で紐づけ、またはマスタ登録後に再読込してください。",
+      nextOk: "既存なら紐づけ。無いならマスタ画面で品目追加（コード・単価は手入力）→ 再照合 → テンプレ登録。",
       blocker: true
     };
   }
   if (kind === "item_rental_conflict") {
     return {
       title: "レンタル（R）の区分が一致しません",
-      why: `「${excel}」と候補「${master}」で、レンタル品かどうかの印が食い違っています。`,
+      why: `「${excel}」と候補「${master}」で、レンタル品かどうかの印が食い違っています。別物として扱います。`,
       ask: "この品物はレンタル品ですか？",
-      nextOk: "Rの区分が揃うまで紐づけできません。正しい区分に直してから再読込してください。",
+      nextOk: "Rの区分が揃う正しいマスタを選ぶか、紙／マスタを直してから再照合してください。",
       blocker: true
     };
   }
@@ -9509,8 +9533,8 @@ function describeTplIssue(issue) {
     return {
       title: "複数ページの台帳です（テンプレ登録はページごと）",
       why: `Excel表記にページ印（${issue.sheetKey || ""}）があります。テンプレートはページごとに別登録します。`,
-      ask: `この客先の台帳は全部で何枚ありますか？　不足しているページはありませんか？（紙のスキャンで複数ページをまとめる運用は、まだ準備中です）`,
-      nextOk: "各ページの問題が解消すれば、ページごとに登録できます。スキャン運用は Phase 4 完了まで未対応です。",
+      ask: `この客先の台帳は全部で何枚ありますか？　不足しているページはありませんか？`,
+      nextOk: "各ページを登録できる状態にしてからページごとにテンプレ登録 → 試験読取。本番の複数ページスキャン連携は別途進めます。",
       blocker: false
     };
   }
@@ -9785,6 +9809,8 @@ function renderTplWorkbenchCard(card, idx) {
         emptyMsg: "この客先の品目に候補がありません。下の別操作を使ってください。"
       }) + `<div class="wb-actions">
         <button type="button" class="master-add" data-wb-item-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-cid="${esc(card.customerId)}" data-wb-cname="${esc(card.customerName)}" data-wb-ek="${esc(iss.excelKey || "")}" data-wb-excel="${esc(iss.excelName || "")}">選んだマスタ品目と紐づける</button>
+        ${(iss.kind === "item_not_in_customer" || iss.kind === "item_not_in_global")
+          ? `<button type="button" class="btn" data-wb-open-item-add="${esc(card.customerName)}" data-wb-item-hint="${esc(iss.excelName || "")}" title="既存のマスタ画面を開きます。単価・コードは手入力です">次へ: マスタ画面で品目を追加</button>` : ""}
         <button type="button" class="btn" data-wb-open-confirm="prepare_new" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">読み込んだデータで新規登録を準備する</button>
         <button type="button" class="btn" data-wb-open-confirm="paper_fix" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">紙台帳の修正が必要</button>
         <button type="button" class="btn" data-wb-open-confirm="excluded" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">今回の登録対象から外す</button>
@@ -9804,7 +9830,12 @@ function renderTplWorkbenchCard(card, idx) {
     }
     return `<div class="wb-issue" data-wb-issue-block="${esc(iss.id)}">
       <div class="wb-issue-title">${esc(d.title)}</div>
-      <p class="wb-issue-why">${esc(d.why)}</p>
+      <dl class="wb-resolve">
+        <dt>何が問題か</dt><dd>${esc(d.title)}</dd>
+        <dt>なぜ登録できないか</dt><dd>${esc(d.why)}</dd>
+        <dt>何を確認するか</dt><dd>${esc(d.ask)}</dd>
+        <dt>どうすれば登録・読取まで進むか</dt><dd>${esc(d.nextOk)}</dd>
+      </dl>
       ${body}
     </div>`;
   }).join("");
@@ -9838,10 +9869,11 @@ function renderWbQueuePanel(kind, cards) {
     held: "保留中"
   };
   const hints = {
-    prepare_new: "本番マスタにはまだ書き込んでいません。内容の確認・修正・取消ができます。",
-    paper_fix: "Excelやマスタは自動では変えません。修正後のExcelを読み直すと再照合できます。確認票にも出せます。",
-    excluded: "マスタや過去伝票は削除していません。理由の確認と取消ができます。",
-    held: "確認待ち一覧からは外れています。再開すると確認待ちに戻ります。"
+    prepare_new: "下書きだけです（本番マスタ未書込）。次は既存のマスタ画面で客先を登録し、戻って再照合→テンプレ登録→試験読取です。",
+    paper_fix: "次は紙／Excelを直し、この画面で「もう一度照合する」。直るまでテンプレ登録には進みません。",
+    excluded: "今回の登録対象から外しています。再開するときは取消→確認待ちへ。マスタや伝票は消していません。",
+    held: "後回しです。再開すると確認待ちに戻り、登録完了までの作業を続けられます。",
+    registered: "テンプレート登録済みです。次は試験読取で点数の読取検証をしてください（登録済≠読取検証済）。"
   };
   if (kind === "held") {
     const holdItems = (loadTplHoldQueue().items || []).filter(x => x && x.status !== "done");
@@ -9867,6 +9899,30 @@ function renderWbQueuePanel(kind, cards) {
       </div>`).join("")}
     </div>`;
   }
+  if (kind === "registered") {
+    const regCards = (cards || []).filter(c => c.workStatus === "registered");
+    const list = state.tplLab.list || [];
+    if (!regCards.length && !list.length) {
+      return `<p class="wb-lead">テンプレート登録済みはまだありません。確認を終えた客先から登録してください。</p>`;
+    }
+    return `<div>
+      <p class="wb-lead">${hints.registered}</p>
+      ${regCards.map(c => {
+        const tpl = list.find(t => t && String(t.customerId || "") === String(c.customerId || "")
+          && String((t.page && t.page.sheetKey) || "1") === String(c.sheetKey || "1"));
+        const verified = !!(tpl && tpl.labMeta && tpl.labMeta.readVerifiedAt);
+        const origin = (tpl && tpl.labMeta && tpl.labMeta.source) || "";
+        return `<div class="wb-card" style="margin-bottom:8px">
+          <div class="wb-card-title">${esc(c.customerName || c.customerNameRaw || "")}${c.hasPageMark ? ` · ${esc(c.sheetKey)}` : ""}</div>
+          <div class="wb-card-meta">${verified ? "読取検証済み" : "登録済（未検証）"}${origin ? ` · 登録元: ${esc(origin)}` : " · 登録元: （記録なし・推測しません）"}</div>
+          <div class="wb-actions">
+            ${tpl ? `<button type="button" class="master-add" data-wb-goto-test="${esc(tpl.templateId)}">${verified ? "試験読取をやり直す" : "試験読取へ進む"}</button>` : ""}
+            <button type="button" class="btn" data-wb-focus-card="${esc(c.key)}">カードを見る</button>
+          </div>
+        </div>`;
+      }).join("") || `<p class="wb-lead">一覧の「試験読取」からも進めます。</p>`}
+    </div>`;
+  }
   if (!records.length && !(cards || []).filter(c => c.workStatus === kind).length) {
     return `<p class="wb-lead">${titles[kind] || kind}の件はありません。</p>`;
   }
@@ -9881,6 +9937,8 @@ function renderWbQueuePanel(kind, cards) {
       ${r.missing && r.missing.length ? `<div style="font-size:12px;color:#8a5a00">不足: ${esc(r.missing.join("、"))}</div>` : ""}
       ${r.duplicateHints && r.duplicateHints.length ? `<div style="font-size:12px;color:#8a5a00">重複の可能性: ${esc(r.duplicateHints.join("、"))}</div>` : ""}
       <div class="wb-actions">
+        ${kind === "prepare_new" ? `<button type="button" class="master-add" data-wb-open-master-draft="${esc(r.id)}">次へ: マスタ画面で客先を登録（下書きを渡す）</button>` : ""}
+        ${kind === "paper_fix" ? `<button type="button" class="master-add" data-wb-reanalyze-next="1">次へ: 修正後Excelでもう一度照合</button>` : ""}
         ${r.cardKey ? `<button type="button" class="btn" data-wb-focus-card="${esc(r.cardKey)}">元のカードを見る</button>` : ""}
         <button type="button" class="btn" data-wb-rec-cancel="${esc(r.id)}" style="color:#993c1d">この記録を取り消す</button>
       </div>
@@ -9989,15 +10047,44 @@ function renderTplLabExcel() {
     work = `<p class="wb-lead">照合しています…（ファイルは端末内のみ）</p>`;
   } else if (!r) {
     work = `<div class="empty" style="padding:32px;text-align:center;background:#fff;border:1px solid #d8e0e8;border-radius:14px">
-      <div style="font-size:1.15rem;font-weight:800;margin-bottom:8px">Excelを読み込んでください</div>
-      <p class="wb-lead" style="margin-bottom:16px">紙台帳とマスタを並べて確認します。マスタは変更しません。</p>
+      <div style="font-size:1.15rem;font-weight:800;margin-bottom:8px">① Excelを読み込む</div>
+      <p class="wb-lead" style="margin-bottom:16px">ここから「確認 → テンプレ登録 → 試験読取」まで進みます。いまはマスタを自動では変えません。</p>
       <label class="master-add" style="display:inline-flex;align-items:center;cursor:pointer;font-size:16px;padding:14px 20px;min-height:52px">
         Excelファイルを読み込む
         <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden>
       </label>
     </div>`;
   } else {
+    const unverifiedReg = regCards.filter(c => {
+      const tpl = (state.tplLab.list || []).find(t => t && String(t.customerId || "") === String(c.customerId || "")
+        && String((t.page && t.page.sheetKey) || "1") === String(c.sheetKey || "1"));
+      return !(tpl && tpl.labMeta && tpl.labMeta.readVerifiedAt);
+    }).length;
+    const stepNow = !r ? 1
+      : (reviewCards.length || prepareCards.length || paperCards.length || heldCards.length) ? 2
+      : (readyCards.length) ? 3
+      : (unverifiedReg) ? 4
+      : 4;
+    const stepCls = (n) => n < stepNow ? " is-done" : (n === stepNow ? " is-now" : "");
+    const nextBanner = reviewCards.length
+      ? `いまは②確認です。不一致 ${reviewCards.length} 客先だけ解決すれば、登録に進めます。`
+      : readyCards.length
+        ? `いまは③登録です。「登録できる」 ${readyCards.length} 客先をテンプレート登録してください（マスタは変えません）。`
+        : prepareCards.length
+          ? `新規マスタ登録待ちが ${prepareCards.length} 件あります。マスタ画面で客先を作ってから再照合してください（半自動書込は未実装・要承認）。`
+          : paperCards.length
+            ? `紙台帳の修正待ちが ${paperCards.length} 件。直したExcelを再照合すると確認に戻れます。`
+            : unverifiedReg
+              ? `テンプレ登録済みで未検証が ${unverifiedReg} 件。④試験読取へ進んでください。`
+              : (regCards.length ? "このExcel分は登録〜検証まで一通り進められています。必要なら別Excelを読み込みます。" : "次の操作を上の一覧から選んでください。");
     work = `
+      <div class="wb-steps" aria-label="登録までの段階">
+        <div class="wb-step${stepCls(1)}"><div class="s-n">①</div><div class="s-t">Excelを読む</div><div class="s-d">紙台帳の印字情報</div></div>
+        <div class="wb-step${stepCls(2)}"><div class="s-n">②</div><div class="s-t">不一致だけ確認</div><div class="s-d">確認待ち ${reviewCards.length}</div></div>
+        <div class="wb-step${stepCls(3)}"><div class="s-n">③</div><div class="s-t">テンプレ登録</div><div class="s-d">登録できる ${readyCards.length}</div></div>
+        <div class="wb-step${stepCls(4)}"><div class="s-n">④</div><div class="s-t">試験読取で検証</div><div class="s-d">未検証 ${unverifiedReg}</div></div>
+      </div>
+      <div class="wb-next-banner">${esc(nextBanner)}</div>
       <div class="wb-summary">
         <div class="wb-stat"><div class="n">${reviewCards.length}</div><div class="l">確認待ち（客先）</div></div>
         <div class="wb-stat"><div class="n">${readyCards.length}</div><div class="l">登録できる（客先）</div></div>
@@ -10008,7 +10095,7 @@ function renderTplLabExcel() {
         <div class="wb-stat"><div class="n">${exclCards.length}</div><div class="l">対象外</div></div>
         <div class="wb-stat"><div class="n">${regCards.length}</div><div class="l">テンプレ登録済み</div></div>
       </div>
-      <p class="wb-lead">上の件数は<strong>客先カード単位</strong>です。保留の確認事項件数は別枠です（混ぜません）。対応すると確認待ちが減っていきます。</p>
+      <p class="wb-lead">主役は「確認→登録→試験読取」です。保留・対象外は補助。件数は<strong>客先カード単位</strong>（保留の確認事項は別枠）。</p>
       <div class="wb-toolbar">
         <button type="button" class="master-add" id="tpl-excel-bulk-register" ${autoCount && !ex.busy ? "" : "disabled"}>問題のない客先をまとめてテンプレート登録（${autoCount}）</button>
         <label class="btn" style="display:inline-flex;align-items:center;cursor:pointer;margin:0">
@@ -10064,7 +10151,7 @@ function renderTplLabExcel() {
       <button type="button" class="btn" id="tpl-back-list" style="min-height:44px">← テンプレート一覧</button>
     </div>
     <h3>台帳テンプレートの登録作業台</h3>
-    <p class="wb-lead">紙とマスタを見比べて判断します。ここで行うのはテンプレート登録です（本番マスタへの書き込みはしません）。</p>
+    <p class="wb-lead">目的は「正しく登録し、スキャンで読める状態」にすることです。ここで行うのはテンプレート登録と試験読取への橋渡し（本番マスタへの自動書き込みはしません）。</p>
     ${work}
     ${legacy}
     ${renderWbConfirmModal()}
@@ -11013,12 +11100,115 @@ async function bindTplLabEvents() {
         }
         state.tplLab.list = await LedgerTemplateLab.listTemplates();
         try { await refreshIntegritySnapshot(); } catch (e) { console.warn(e); }
+        const tpl = (state.tplLab.list || []).find(t => t
+          && String(t.customerId || "") === String(card.customerId || "")
+          && String((t.page && t.page.sheetKey) || "1") === String(card.sheetKey || "1"));
+        if (tpl && confirm("テンプレートを登録しました。\n続けて試験読取（読取検証）へ進みますか？\n（マスタ・伝票は変更していません）")) {
+          state.tplLab.view = "test";
+          state.tplLab.selectedTemplateId = tpl.templateId;
+          state.tplLab.testConfirmMatch = false;
+          state.tplLab.testResults = null;
+          render();
+          return;
+        }
         wbAdvanceFocus(cardKey);
         const files = state.tplLab.excel && state.tplLab.excel.files;
         if (files && files.length) await runTplLabExcelAnalyze(files, { quiet: true, focusCard: state.tplLab.excel.wbFocusCard });
         else render();
       } catch (e) {
         toast(e.message || "登録に失敗しました", "error");
+      }
+    };
+  });
+
+  document.querySelectorAll("[data-wb-goto-test]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-wb-goto-test");
+      if (!id) return;
+      state.tplLab.view = "test";
+      state.tplLab.selectedTemplateId = id;
+      state.tplLab.testConfirmMatch = false;
+      state.tplLab.testResults = null;
+      toast("試験読取へ進みました。客先が同じか確認してから読み取ってください");
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-wb-open-master-draft]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.getAttribute("data-wb-open-master-draft");
+      const r = listTplWbRecords("prepare_new").find(x => x.id === id);
+      if (!r) return toast("下書きが見つかりません", "error");
+      const name = String(r.customerNameRaw || r.customerName || "").trim();
+      if (!name) return toast("客先名が空の下書きです", "error");
+      if (r.duplicateHints && r.duplicateHints.length) {
+        if (!confirm(`重複の可能性があるマスタがあります:\n${r.duplicateHints.join("\n")}\n\nそれでも新規客先の登録画面を開きますか？\n（まだ保存はしません）`)) return;
+      }
+      state.tplLab.excel = state.tplLab.excel || {};
+      state.tplLab.excel.pendingMasterDraft = {
+        recordId: r.id,
+        customerNameRaw: name,
+        groupName: r.groupName || "",
+        items: (r.items || []).map(i => i.name).filter(Boolean),
+        note: r.note || ""
+      };
+      state.tab = "master";
+      state.masterSection = "customers";
+      if (!canMasterFullEdit()) {
+        return toast("客先の新規登録はPCまたはタブレットから行ってください", "error");
+      }
+      state.masterForm = {
+        kind: "customer",
+        mode: "add",
+        name,
+        group: r.groupName || "",
+        group2: "",
+        oldName: ""
+      };
+      render();
+      const itemHint = (r.items || []).map(i => i.name).filter(Boolean).slice(0, 8).join("、");
+      toast(`客先名を入れた登録画面を開きました。保存は手で押すまでしません。${itemHint ? ` 品目の目安: ${itemHint}` : ""}`.slice(0, 160));
+    };
+  });
+
+  document.querySelectorAll("[data-wb-open-item-add]").forEach(btn => {
+    btn.onclick = () => {
+      const cname = btn.getAttribute("data-wb-open-item-add") || "";
+      const hint = btn.getAttribute("data-wb-item-hint") || "";
+      if (!cname) return toast("客先が特定できません", "error");
+      state.tplLab.excel = state.tplLab.excel || {};
+      state.tplLab.excel.pendingItemHint = hint;
+      state.tab = "master";
+      state.masterSection = "items";
+      state.masterCustomer = cname;
+      state.masterForm = {
+        kind: "item",
+        mode: "add",
+        customer: cname,
+        index: -1,
+        name: hint || "",
+        yomi: "",
+        code: nextItemCode(),
+        searchQuery: "",
+        searchKana: "all"
+      };
+      render();
+      toast("品目追加画面を開きました。コード・単価は手入力です（推測登録しません）。保存後に作業台で再照合してください");
+    };
+  });
+
+  document.querySelectorAll("[data-wb-reanalyze-next]").forEach(btn => {
+    btn.onclick = async () => {
+      const files = state.tplLab.excel && state.tplLab.excel.files;
+      if (files && files.length) {
+        state.tplLab.excel.wbFilter = "review";
+        toast("保存中のExcelでもう一度照合します。ファイルを差し替える場合は「別のExcelを読む」を使ってください");
+        await runTplLabExcelAnalyze(files);
+      } else {
+        toast("先にExcelを読み込んでください。修正後のファイルを選び直しても構いません", "error");
+        state.tplLab.excel = state.tplLab.excel || {};
+        state.tplLab.excel.wbFilter = "review";
+        render();
       }
     };
   });

@@ -134,6 +134,8 @@ try {
   assert(src.includes("今回の登録対象から外す"), "exclude label");
   assert(src.includes("data-wb-open-confirm"), "confirm-before-save flow");
   assert(src.includes("確認待ち（客先）") || body.includes("確認待ち"), "queue counts wording");
+  assert(src.includes("wb-steps") || src.includes("試験読取で検証"), "4-step register path");
+  assert(src.includes("data-wb-goto-test") || src.includes("data-wb-open-master-draft"), "next-step bridges");
 
   // API: itemsVisuallySameSafe
   const api = await page.evaluate(() => {

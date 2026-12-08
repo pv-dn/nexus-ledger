@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-ledger-v140-workbench-flow";
+const CACHE_NAME = "nexus-ledger-v141-register-path";
 const SHARED_SCAN_CACHE = "nexus-ledger-shared-scan";
 const SHELL = [
   "./index.html",
@@ -16,7 +16,7 @@ const SHELL = [
 ];
 /* OpenCV本体(~10MB)はSHELLに入れず、初回利用時にネットワーク取得→runtime cache */
 
-const SW_BUILD = "20261208-v140-workbench-flow";
+const SW_BUILD = "20261208-v141-register-path";
 
 function sharedScanFileUrl() {
   return new URL("__shared_scan__", self.registration.scope).href;
