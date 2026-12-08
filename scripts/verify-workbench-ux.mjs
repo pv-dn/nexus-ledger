@@ -1,5 +1,5 @@
 /**
- * 登録作業台 UX（v139）— 表記差誤爆の抑制 + タブレット向けUIスモーク
+ * 登録作業台 UX（v139/v140）— 表記差誤爆の抑制 + タブレット向けUIスモーク
  */
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -128,6 +128,12 @@ try {
   assert(body.includes("テンプレート") && body.includes("マスタ"), "template vs master distinction");
   assert(await page.locator(".wb-shell").count() > 0, "wb-shell layout");
   assert(await page.locator("#tpl-excel-files").count() > 0, "excel file input");
+  const src = await page.content();
+  assert(src.includes("読み込んだデータで新規登録を準備する"), "prepare-new label");
+  assert(src.includes("紙台帳の修正が必要"), "paper-fix label");
+  assert(src.includes("今回の登録対象から外す"), "exclude label");
+  assert(src.includes("data-wb-open-confirm"), "confirm-before-save flow");
+  assert(src.includes("確認待ち（客先）") || body.includes("確認待ち"), "queue counts wording");
 
   // API: itemsVisuallySameSafe
   const api = await page.evaluate(() => {

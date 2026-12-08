@@ -17,6 +17,7 @@
     "verify:phase02": "node scripts/verify-phase02-workbench.mjs",
     "verify:phase-i": "node scripts/verify-phase-i-integrity.mjs",
     "verify:workbench-ux": "node scripts/verify-workbench-ux.mjs",
+    "verify:workbench-flow": "node scripts/verify-workbench-flow.mjs",
     "predeploy": "node scripts/predeploy-check.mjs",
     "deploy:gate": "node scripts/deploy-ledger-gate.mjs"
   },

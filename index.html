@@ -372,17 +372,19 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .wb-pill-ok{background:#e7f6ee;color:var(--wb-ok)}
 .wb-pill-warn{background:#fff3d6;color:var(--wb-warn)}
 .wb-pill-hold{background:#eef2f6;color:#5a6b7d}
-.wb-compare{display:grid;grid-template-columns:1fr 28px 1fr;gap:8px;align-items:start;margin:10px 0;padding:12px;background:var(--wb-paper);border-radius:12px}
+.wb-compare{display:grid;grid-template-columns:minmax(200px,.9fr) 24px minmax(260px,1.2fr);gap:12px;align-items:start;margin:10px 0;padding:14px;background:var(--wb-paper);border-radius:12px}
+@media(min-width:1100px){.wb-compare{grid-template-columns:minmax(260px,1fr) 28px minmax(360px,1.35fr)}}
 @media(max-width:720px){.wb-compare{grid-template-columns:1fr;gap:10px}.wb-compare-arrow{display:none}}
 .wb-compare-label{font-size:11px;font-weight:800;color:var(--wb-muted);letter-spacing:.04em;text-transform:none;margin-bottom:4px}
-.wb-compare-name{font-size:1.05rem;font-weight:800;line-height:1.4;word-break:break-word;color:var(--wb-ink)}
+.wb-compare-name{font-size:1.12rem;font-weight:800;line-height:1.4;word-break:break-word;color:var(--wb-ink)}
 .wb-compare-arrow{text-align:center;font-size:18px;font-weight:800;color:#8aa0b4;padding-top:22px}
+.wb-paper-sticky{position:sticky;top:8px}
 .wb-issue{margin:12px 0 0;padding-top:12px;border-top:1px solid var(--wb-line)}
 .wb-issue-title{font-size:15px;font-weight:800;margin:0 0 6px}
 .wb-issue-why{font-size:13px;color:var(--wb-muted);margin:0 0 8px;line-height:1.5}
-.wb-picker{margin-top:8px}
+.wb-picker{margin-top:0}
 .wb-picker-q{width:100%;min-height:48px;padding:12px 14px;font-size:16px;border:1px solid #b8c6d4;border-radius:12px;box-sizing:border-box;font-family:inherit;background:#fff}
-.wb-picker-list{margin-top:6px;max-height:220px;overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--wb-line);border-radius:12px;background:#fff}
+.wb-picker-list{margin-top:6px;max-height:min(320px,42vh);overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--wb-line);border-radius:12px;background:#fff}
 .wb-picker-opt{display:block;width:100%;text-align:left;padding:12px 14px;min-height:48px;border:none;border-bottom:1px solid #eef2f6;background:#fff;font:inherit;font-size:15px;font-weight:700;color:var(--wb-ink);cursor:pointer;touch-action:manipulation}
 .wb-picker-opt:last-child{border-bottom:none}
 .wb-picker-opt.is-on{background:#e8f1fb;box-shadow:inset 4px 0 0 #0b5cab}
@@ -689,7 +691,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261208-v139-workbench-ux";
+const APP_BUILD = "20261208-v140-workbench-flow";
 /** 復旧基準: v135 Phase0+1（デモ分離・客先×ページ・照合安全化） */
 const RECOVERY_BASELINE = { build: "20261208-v135-phase01-page-safe", note: "Phase2作業台前の復旧基準" };
 const TPL_HOLD_KEY = IS_DEMO ? "lg_tpl_hold_queue_demo_v1" : "lg_tpl_hold_queue_v1";
@@ -2773,7 +2775,11 @@ state = {
       lastDiagText: "",
       error: "",
       /** 再解析用に保持（ページ再読込後は消える） */
-      files: null
+      files: null,
+      wbFilter: "review",
+      pickerState: {},
+      wbConfirm: null,
+      wbFocusCard: ""
     }
   },
   groupOrder: [],
@@ -8359,11 +8365,12 @@ async function buildLedgerMigrationPack() {
     holdQueue: (() => {
       try { return JSON.parse(localStorage.getItem(TPL_HOLD_KEY) || "null"); } catch { return null; }
     })(),
+    wbDecisions: loadTplWbDecisions(),
     verification: {
       templatesTotal: templates.length,
       templatesRegistered: registered,
       templatesReadVerified: verified,
-      note: "登録済=labMeta.registeredAt／読取検証済=labMeta.readVerifiedAt／整合性メタはマスタ非書込・パック同梱"
+      note: "登録済=labMeta.registeredAt／読取検証済=labMeta.readVerifiedAt／作業台判断・整合性メタはマスタ非書込・パック同梱"
     }
   };
 }
@@ -8417,6 +8424,18 @@ async function restoreLedgerMigrationPack(pack, opts) {
         version: 1,
         items: curItems.concat(add)
       }));
+    } catch (e) { console.warn(e); }
+  }
+
+  if (pack.wbDecisions) {
+    try {
+      const cur = loadTplWbDecisions();
+      const inc = pack.wbDecisions;
+      const merged = emptyTplWbDecisions();
+      merged.byIssue = { ...(inc.byIssue || {}), ...(cur.byIssue || {}) };
+      merged.cardHold = { ...(inc.cardHold || {}), ...(cur.cardHold || {}) };
+      merged.records = { ...(inc.records || {}), ...(cur.records || {}) };
+      saveTplWbDecisions(merged);
     } catch (e) { console.warn(e); }
   }
 
@@ -9215,39 +9234,194 @@ function saveTplHoldQueue(q) {
     toast("保留の保存に失敗しました（容量不足の可能性）", "error");
   }
 }
+const WB_EXCLUDE_REASONS = [
+  { v: "closed", t: "取引終了" },
+  { v: "no_paper", t: "紙台帳を使用していない" },
+  { v: "old_paper", t: "古い紙台帳" },
+  { v: "duplicate", t: "重複" },
+  { v: "out_of_scope", t: "今回の導入対象外" },
+  { v: "other", t: "その他" }
+];
+const WB_WORK_STATUS = {
+  review: { key: "review", label: "確認待ち" },
+  ready: { key: "ready", label: "登録できる" },
+  prepare_new: { key: "prepare_new", label: "新規マスタ登録待ち" },
+  paper_fix: { key: "paper_fix", label: "紙台帳の修正待ち" },
+  held: { key: "held", label: "保留中" },
+  excluded: { key: "excluded", label: "登録対象外" },
+  registered: { key: "registered", label: "テンプレート登録済み" }
+};
+
+function emptyTplWbDecisions() {
+  return { version: 2, byIssue: {}, cardHold: {}, records: {} };
+}
 function loadTplWbDecisions() {
   try {
     const d = JSON.parse(localStorage.getItem(TPL_WB_DECISION_KEY) || "{}") || {};
-    return { version: 1, byIssue: (d.byIssue && typeof d.byIssue === "object") ? d.byIssue : {} };
+    const out = emptyTplWbDecisions();
+    out.byIssue = (d.byIssue && typeof d.byIssue === "object") ? d.byIssue : {};
+    out.cardHold = (d.cardHold && typeof d.cardHold === "object") ? d.cardHold : {};
+    out.records = (d.records && typeof d.records === "object") ? d.records : {};
+    out.version = 2;
+    return out;
   } catch {
-    return { version: 1, byIssue: {} };
+    return emptyTplWbDecisions();
   }
 }
 function saveTplWbDecisions(q) {
   try {
-    localStorage.setItem(TPL_WB_DECISION_KEY, JSON.stringify(q || { version: 1, byIssue: {} }));
+    localStorage.setItem(TPL_WB_DECISION_KEY, JSON.stringify(q || emptyTplWbDecisions()));
   } catch (e) { console.warn(e); }
 }
 function getTplWbDecision(issueId) {
   if (!issueId) return null;
-  return loadTplWbDecisions().byIssue[issueId] || null;
+  const d = loadTplWbDecisions().byIssue[issueId] || null;
+  if (d && d.status === "cancelled") return null;
+  return d;
 }
 function setTplWbDecision(issueId, decision) {
   const q = loadTplWbDecisions();
   if (!issueId) return q;
   if (!decision) delete q.byIssue[issueId];
-  else q.byIssue[issueId] = { ...decision, at: new Date().toISOString() };
+  else {
+    q.byIssue[issueId] = {
+      ...(q.byIssue[issueId] || {}),
+      ...decision,
+      status: decision.status || "active",
+      at: new Date().toISOString()
+    };
+  }
+  saveTplWbDecisions(q);
+  return q;
+}
+function cancelTplWbDecision(issueId) {
+  const q = loadTplWbDecisions();
+  if (!issueId || !q.byIssue[issueId]) return q;
+  q.byIssue[issueId] = { ...q.byIssue[issueId], status: "cancelled", cancelledAt: new Date().toISOString() };
+  saveTplWbDecisions(q);
+  return q;
+}
+function setTplWbCardHold(cardKey, held, note) {
+  const q = loadTplWbDecisions();
+  if (!cardKey) return q;
+  if (!held) delete q.cardHold[cardKey];
+  else q.cardHold[cardKey] = { status: "held", note: note || "", at: new Date().toISOString() };
+  saveTplWbDecisions(q);
+  return q;
+}
+function isTplWbCardHeld(cardKey) {
+  const h = loadTplWbDecisions().cardHold[cardKey];
+  return !!(h && h.status === "held");
+}
+function upsertTplWbRecord(rec) {
+  const q = loadTplWbDecisions();
+  const id = rec.id || ("rec_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6));
+  q.records[id] = { ...rec, id, status: rec.status || "active", at: rec.at || new Date().toISOString() };
+  saveTplWbDecisions(q);
+  return q.records[id];
+}
+function listTplWbRecords(kind) {
+  return Object.values(loadTplWbDecisions().records || {})
+    .filter(r => r && r.status !== "cancelled" && (!kind || r.kind === kind))
+    .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+}
+function cancelTplWbRecord(id) {
+  const q = loadTplWbDecisions();
+  if (!id || !q.records[id]) return q;
+  q.records[id] = { ...q.records[id], status: "cancelled", cancelledAt: new Date().toISOString() };
+  if (q.records[id].issueId) {
+    const iss = q.byIssue[q.records[id].issueId];
+    if (iss) q.byIssue[q.records[id].issueId] = { ...iss, status: "cancelled", cancelledAt: new Date().toISOString() };
+  }
   saveTplWbDecisions(q);
   return q;
 }
 /** ローカル判断で「確認ブロッカー」を外してよいか（マスタ書込なし） */
 function tplIssueClearedByDecision(iss) {
   const d = getTplWbDecision(iss && iss.id);
-  if (!d) return false;
-  return ["link", "prepare_new", "paper_wrong", "excluded"].includes(d.action);
+  if (!d || d.status === "cancelled") return false;
+  return ["link", "prepare_new", "paper_fix", "paper_wrong", "excluded"].includes(d.action);
+}
+function tplIssueIsHeld(iss) {
+  const d = getTplWbDecision(iss && iss.id);
+  return !!(d && d.status !== "cancelled" && d.action === "hold");
 }
 function tplHoldId() {
   return "hold_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+}
+function wbExcludeReasonLabel(v) {
+  return (WB_EXCLUDE_REASONS.find(x => x.v === v) || {}).t || v || "";
+}
+/** 客先カードの作業ステータス（一覧は重複しないよう1つだけ） */
+function classifyTplWorkbenchCardStatus(card, tplList) {
+  if (!card) return "review";
+  if (isTplWbCardHeld(card.key)) return "held";
+  const tpls = Array.isArray(tplList) ? tplList : (state.tplLab.list || []);
+  const registered = tpls.some(t =>
+    t && String(t.customerId || "") === String(card.customerId || "")
+    && String((t.page && t.page.sheetKey) || "1") === String(card.sheetKey || "1")
+    && t.labMeta && (t.labMeta.registeredAt || t.labMeta.source)
+  );
+  if (registered && card.customerId) return "registered";
+
+  const issues = card.issues || [];
+  const blockers = issues.filter(x => describeTplIssue(x).blocker);
+  const openBlockers = blockers.filter(x => !tplIssueClearedByDecision(x) && !tplIssueIsHeld(x));
+  const heldBlockers = blockers.filter(x => tplIssueIsHeld(x));
+  const prepareN = blockers.filter(x => {
+    const d = getTplWbDecision(x.id);
+    return d && d.status !== "cancelled" && (d.action === "prepare_new");
+  }).length;
+  const paperN = blockers.filter(x => {
+    const d = getTplWbDecision(x.id);
+    return d && d.status !== "cancelled" && (d.action === "paper_fix" || d.action === "paper_wrong");
+  }).length;
+  const exclN = blockers.filter(x => {
+    const d = getTplWbDecision(x.id);
+    return d && d.status !== "cancelled" && d.action === "excluded";
+  }).length;
+
+  if (openBlockers.length === 0 && heldBlockers.length > 0 && prepareN === 0 && paperN === 0 && exclN < blockers.length) {
+    return "held";
+  }
+  if (openBlockers.length === 0 && paperN > 0) return "paper_fix";
+  if (openBlockers.length === 0 && prepareN > 0) return "prepare_new";
+  if (openBlockers.length === 0 && exclN > 0 && exclN === blockers.length) return "excluded";
+  if (openBlockers.length === 0 && card.bucket === "ready") return "ready";
+  if (openBlockers.length === 0 && card.customerMatched !== false && !card.tensuMissing) return "ready";
+  return "review";
+}
+function buildWbCardSnapshot(card, result) {
+  const f = result && (result.files || [])[card.fi];
+  const sh = f && (f.sheets || [])[card.si];
+  const block = sh && (sh.blocks || [])[card.bi];
+  const items = ((block && block.itemDetails) || []).map(it => ({
+    name: it.name || "",
+    matched: !!(it.customerMatched || it.matched),
+    rental: !!it.rental
+  }));
+  const missing = [];
+  if (!(card.customerName || card.customerNameRaw)) missing.push("客先名");
+  if (!card.groupName) missing.push("グループ（Excelに無い場合あり）");
+  if (!items.length) missing.push("取扱品目");
+  const dup = (state.customers || []).filter(c => {
+    const a = excelNormKey(c.name);
+    const b = excelNormKey(card.customerNameRaw || card.customerName || "");
+    if (!a || !b || a === b) return a && b && a === b;
+    return a.includes(b) || b.includes(a);
+  }).slice(0, 5).map(c => c.name);
+  return {
+    cardKey: card.key,
+    customerNameRaw: card.customerNameRaw || "",
+    customerName: card.customerName || "",
+    customerId: card.customerId || "",
+    groupName: card.groupName || "",
+    sheetKey: card.sheetKey || "1",
+    items,
+    missing,
+    duplicateHints: dup,
+    itemCount: items.length
+  };
 }
 
 /** 判定コード → 人が読む確認内容（推測を断定しない） */
@@ -9447,19 +9621,16 @@ function buildTplWorkbenchCards(result) {
           });
         }
 
-        const blockers = issues.filter(x => describeTplIssue(x).blocker && !tplIssueClearedByDecision(x));
-        const heldCount = issues.filter(x => {
-          const d = getTplWbDecision(x.id);
-          return (d && d.action === "hold") || false;
-        }).length;
+        const blockers = issues.filter(x => describeTplIssue(x).blocker && !tplIssueClearedByDecision(x) && !tplIssueIsHeld(x));
+        const heldCount = issues.filter(x => tplIssueIsHeld(x)).length;
         let bucket = "review";
-        if (blockers.length === 0 && b.customerMatched && !b.tensuMissing && (b.itemsFullyMatchedCustomer || issues.every(x => !describeTplIssue(x).blocker || tplIssueClearedByDecision(x)))) {
+        if (blockers.length === 0 && b.customerMatched && !b.tensuMissing && (b.itemsFullyMatchedCustomer || issues.every(x => !describeTplIssue(x).blocker || tplIssueClearedByDecision(x) || tplIssueIsHeld(x)))) {
           bucket = "ready";
         }
         if (b.registrationStatus === "autoRegistrable" && blockers.length === 0) bucket = "ready";
-        if (heldCount && blockers.length === 0) bucket = "review"; // 保留が残る場合は確認一覧に残す
+        if (heldCount && blockers.length === 0) bucket = "review";
 
-        cards.push({
+        const card = {
           key: `${fi}-${si}-${bi}`,
           fi, si, bi,
           groupName: b.groupName || "",
@@ -9467,6 +9638,8 @@ function buildTplWorkbenchCards(result) {
           customerNameBase: b.customerNameBase || page.baseName || "",
           customerName: b.customerName || "",
           customerId: b.customerId || "",
+          customerMatched: !!b.customerMatched,
+          tensuMissing: !!b.tensuMissing,
           sheetKey,
           hasPageMark: !!b.hasPageMark,
           registrationStatus: b.registrationStatus,
@@ -9478,7 +9651,9 @@ function buildTplWorkbenchCards(result) {
           itemCount: b.itemCount || 0,
           itemsMatchedCustomer: b.itemsMatchedCustomer || 0,
           blockRef: { fi, si, bi }
-        });
+        };
+        card.workStatus = classifyTplWorkbenchCardStatus(card);
+        cards.push(card);
       });
     });
   });
@@ -9488,34 +9663,45 @@ function buildTplWorkbenchCards(result) {
 function wbPickerHtml(opts) {
   const o = opts || {};
   const kind = o.kind || "cust"; // cust | item
-  const selected = o.selected || "";
+  const selected = o.selected || ""; // 初期は空。勝手に選ばない
   const paper = o.paperName || "";
+  const paperMeta = o.paperMeta || "";
   const q = o.query || "";
   const list = Array.isArray(o.candidates) ? o.candidates : [];
-  const emptyMsg = o.emptyMsg || "候補がありません。検索語を変えるか、下の操作を選んでください。";
+  const emptyMsg = o.emptyMsg || "候補がありません。検索するか、下の別操作を選んでください。";
   const optsHtml = list.map(c => {
     const name = typeof c === "string" ? c : (c.name || "");
-    const sub = typeof c === "string" ? "" : [c.code ? `コード ${c.code}` : "", c.score != null ? `近い度 ${c.score}` : "", c.group || c.hint || ""].filter(Boolean).join(" · ");
-    const on = name && name === selected ? " is-on" : "";
+    const sub = typeof c === "string" ? "" : [c.code ? `コード ${c.code}` : "", c.group || c.hint || "", c.itemHint || ""].filter(Boolean).join(" · ");
+    const on = name && selected && name === selected ? " is-on" : "";
     return `<button type="button" class="wb-picker-opt${on}" data-wb-pick="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}" data-wb-value="${esc(name)}">
       ${esc(name)}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}
     </button>`;
   }).join("") || `<div class="wb-picker-empty">${esc(emptyMsg)}</div>`;
   return `
     <div class="wb-compare">
-      <div>
-        <div class="wb-compare-label">紙台帳・Excel</div>
+      <div class="wb-paper-sticky">
+        <div class="wb-compare-label">紙台帳・Excel（変えません）</div>
         <div class="wb-compare-name">${esc(paper || "（名称なし）")}</div>
+        ${paperMeta ? `<div style="font-size:12px;color:#5a6b7d;margin-top:6px;line-height:1.45">${esc(paperMeta)}</div>` : ""}
+        ${selected ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed #c5d0da">
+          <div class="wb-compare-label">いま選んだマスタ</div>
+          <div class="wb-compare-name" style="font-size:1rem;color:#0b5cab">${esc(selected)}</div>
+          <div style="font-size:12px;color:#5a6b7d;margin-top:4px">紙とマスタを左右で見比べてから下の「紐づける」を押します</div>
+        </div>` : `<div style="margin-top:12px;font-size:12px;color:#5a6b7d;line-height:1.45">右の一覧からマスタを選ぶと、ここに並んで表示されます（最初は未選択）</div>`}
       </div>
       <div class="wb-compare-arrow" aria-hidden="true">→</div>
       <div>
-        <div class="wb-compare-label">マスタ候補（検索して選ぶ）</div>
+        <div class="wb-compare-label">マスタから選ぶ（タップで選択・初期は未選択）</div>
         <div class="wb-picker">
           <input type="search" class="wb-picker-q" inputmode="search" enterkeyhint="search" autocomplete="off"
             data-wb-picker-q="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}"
-            value="${esc(q)}" placeholder="名前の一部を入力">
+            value="${esc(q)}" placeholder="名前の一部で絞り込む">
           <div class="wb-picker-list" data-wb-picker-list="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}">${optsHtml}</div>
-          <div class="wb-picker-selected" data-wb-picked-label="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}">${selected ? `選択中: ${esc(selected)}` : "まだ選んでいません"}</div>
+          <div class="wb-picker-selected" data-wb-picked-label="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}">
+            ${selected
+              ? `選択中: ${esc(selected)}　←　紙: ${esc(paper || "—")}`
+              : "まだ選んでいません。候補をタップしてから下の「紐づける」へ"}
+          </div>
           <input type="hidden" data-wb-picked="${esc(kind)}" data-wb-card="${esc(o.cardKey)}" data-wb-issue="${esc(o.issueId)}" value="${esc(selected)}">
         </div>
       </div>
@@ -9523,24 +9709,18 @@ function wbPickerHtml(opts) {
 }
 
 function renderTplWorkbenchCard(card, idx) {
-  const blockers = card.issues.filter(x => describeTplIssue(x).blocker && !tplIssueClearedByDecision(x));
-  const infos = card.issues.filter(x => !describeTplIssue(x).blocker);
-  const statusLabel = card.bucket === "ready"
-    ? "テンプレート登録ができます"
-    : (blockers.length ? `確認が必要（あと ${blockers.length} 件）` : (card.heldCount ? "保留あり" : "確認あり"));
-  const pill = card.bucket === "ready"
-    ? `<span class="wb-pill wb-pill-ok">登録可</span>`
-    : (card.heldCount ? `<span class="wb-pill wb-pill-hold">保留 ${card.heldCount}</span>` : `<span class="wb-pill wb-pill-warn">${esc(statusLabel)}</span>`);
-
-  const openIssues = [...blockers, ...infos].filter(x => {
-    if (tplIssueClearedByDecision(x)) return false;
-    const d = getTplWbDecision(x.id);
-    if (d && d.action === "hold") return false;
+  const ws = card.workStatus || "review";
+  const openIssues = (card.issues || []).filter(x => {
+    if (!describeTplIssue(x).blocker) return false;
+    if (tplIssueClearedByDecision(x) || tplIssueIsHeld(x)) return false;
     return true;
   });
+  const statusMeta = WB_WORK_STATUS[ws] || WB_WORK_STATUS.review;
+  const pillClass = ws === "ready" || ws === "registered" ? "wb-pill-ok" : (ws === "held" ? "wb-pill-hold" : "wb-pill-warn");
+  const pill = `<span class="wb-pill ${pillClass}">${esc(statusMeta.label)}</span>`;
+
   const issueHtml = openIssues.map((iss) => {
     const d = describeTplIssue(iss);
-    const dec = getTplWbDecision(iss.id);
     const isCust = iss.kind === "customer_mismatch" || iss.kind === "customer_not_found" || iss.kind === "customer_ambiguous";
     const isItem = String(iss.kind || "").startsWith("item_");
     const pickerState = (state.tplLab.excel && state.tplLab.excel.pickerState && state.tplLab.excel.pickerState[iss.id]) || {};
@@ -9548,117 +9728,237 @@ function renderTplWorkbenchCard(card, idx) {
     if (isCust) {
       const all = state.customers || [];
       const q = String(pickerState.q || "").trim();
-      let cands = (iss.candidates || []).map(c => ({ name: c.name || c, score: c.score, hint: c.group || "" }));
+      let cands = (iss.candidates || []).map(c => ({
+        name: c.name || c,
+        hint: (typeof c === "object" && (c.group || "")) || ""
+      }));
       if (q) {
         const ql = q.toLowerCase();
         cands = all.filter(c => String(c.name || "").toLowerCase().includes(ql) || excelNormKey(c.name).includes(excelNormKey(q)))
           .slice(0, 40)
-          .map(c => ({ name: c.name, hint: (c.groups && c.groups[0]) || "" }));
-      } else if (!cands.length) {
-        cands = all.slice(0, 30).map(c => ({ name: c.name, hint: (c.groups && c.groups[0]) || "" }));
+          .map(c => {
+            const g = (c.groups && c.groups[0]) || "";
+            const nItem = customerItemRows(c.name).length;
+            return { name: c.name, hint: g, itemHint: nItem ? `品目 ${nItem}` : "" };
+          });
+      } else {
+        cands = cands.slice(0, 20).map(c => {
+          const hit = all.find(x => x.name === c.name);
+          const g = c.hint || (hit && hit.groups && hit.groups[0]) || "";
+          const nItem = hit ? customerItemRows(hit.name).length : 0;
+          return { name: c.name, hint: g, itemHint: nItem ? `品目 ${nItem}` : "店舗名に注意" };
+        });
       }
-      const selected = pickerState.value || iss.masterName || "";
+      const selected = pickerState.value || ""; // 初期選択なし
+      const paperMeta = [card.groupName ? `グループ: ${card.groupName}` : "", `ページ ${card.sheetKey || "1"}`, "店舗・所在地の違いに注意"].filter(Boolean).join(" · ");
       body = wbPickerHtml({
         kind: "cust", cardKey: card.key, issueId: iss.id,
         paperName: iss.customerNameRaw || iss.excelName || card.customerNameRaw,
-        selected, query: pickerState.q || "", candidates: cands,
-        emptyMsg: "候補がありません。店名の一部で検索するか、「新規登録を準備」「対象外」「保留」を選んでください。"
+        paperMeta, selected, query: pickerState.q || "", candidates: cands,
+        emptyMsg: "候補がありません。検索するか、下の「読み込んだデータで新規登録を準備する」などを使います。"
       }) + `<div class="wb-actions">
-        <button type="button" class="master-add" data-wb-cust-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-alias-key="${esc(iss.aliasKey || "")}" data-wb-raw="${esc(iss.customerNameRaw || card.customerNameRaw || "")}">既存マスタと紐づける</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="prepare_new" data-wb-card="${esc(card.key)}">新規登録を準備</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="paper_wrong" data-wb-card="${esc(card.key)}">紙の情報が誤り</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="excluded" data-wb-card="${esc(card.key)}">登録対象外</button>
-        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">分からないので保留</button>
-      </div>`;
+        <button type="button" class="master-add" data-wb-cust-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-alias-key="${esc(iss.aliasKey || "")}" data-wb-raw="${esc(iss.customerNameRaw || card.customerNameRaw || "")}" title="選んだマスタ客先と紙の名称を紐づけます（マスタ本体は変えません）">選んだマスタと紐づける</button>
+        <button type="button" class="btn" data-wb-open-confirm="prepare_new" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}" title="本番マスタには書き込みません。候補一覧に保存します">読み込んだデータで新規登録を準備する</button>
+        <button type="button" class="btn" data-wb-open-confirm="paper_fix" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}" title="修正依頼として記録します。Excelやマスタは自動では変えません">紙台帳の修正が必要</button>
+        <button type="button" class="btn" data-wb-open-confirm="excluded" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}" title="今回の登録から外します。取消できます">今回の登録対象から外す</button>
+        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" title="この確認事項だけ後回し。確認待ち一覧から外れます">この確認を保留する</button>
+      </div>
+      <p style="font-size:12px;color:#5a6b7d;margin:8px 0 0">紐づけ・準備・修正依頼・対象外は端末に保存され、あとから取消できます。本番マスタへは書き込みません。</p>`;
     } else if (isItem && card.customerId) {
       const prices = excelTplGetItemsForCustomer(card.customerName || card.customerId) || [];
       const q = String(pickerState.q || "").trim();
       const sug = suggestExcelItemCandidates(iss.excelName || "", card.customerName || card.customerId);
-      let cands = (sug.candidates || []).map(c => ({ name: c.name, code: c.code, score: c.score }));
+      let cands = (sug.candidates || []).map(c => ({ name: c.name, code: c.code }));
       if (q) {
-        const ql = q.toLowerCase();
-        cands = prices.filter(p => String(p.name || "").toLowerCase().includes(ql) || excelItemNormKey(p.name).includes(excelItemNormKey(q)))
+        cands = prices.filter(p => String(p.name || "").toLowerCase().includes(q.toLowerCase()) || excelItemNormKey(p.name).includes(excelItemNormKey(q)))
           .slice(0, 40)
           .map(p => ({ name: p.name, code: p.code || "" }));
       } else if (!cands.length) {
-        cands = prices.slice(0, 30).map(p => ({ name: p.name, code: p.code || "" }));
+        cands = prices.slice(0, 25).map(p => ({ name: p.name, code: p.code || "" }));
       }
-      const selected = pickerState.value || iss.masterName || (sug.top && sug.top.name) || "";
+      const selected = pickerState.value || "";
       body = wbPickerHtml({
         kind: "item", cardKey: card.key, issueId: iss.id,
         paperName: iss.excelName || "",
+        paperMeta: iss.rental ? "レンタル（R）品の可能性があります" : "色・寸法・Rの違いは別物として扱います",
         selected, query: pickerState.q || "", candidates: cands,
-        emptyMsg: "この客先の品目に候補がありません。検索するか、「新規準備／紙誤り／対象外／保留」を選んでください。"
+        emptyMsg: "この客先の品目に候補がありません。下の別操作を使ってください。"
       }) + `<div class="wb-actions">
-        <button type="button" class="master-add" data-wb-item-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-cid="${esc(card.customerId)}" data-wb-cname="${esc(card.customerName)}" data-wb-ek="${esc(iss.excelKey || "")}" data-wb-excel="${esc(iss.excelName || "")}">既存マスタと紐づける</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="prepare_new" data-wb-card="${esc(card.key)}">新規登録を準備</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="paper_wrong" data-wb-card="${esc(card.key)}">紙の情報が誤り</button>
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="excluded" data-wb-card="${esc(card.key)}">登録対象外</button>
-        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">分からないので保留</button>
-      </div>
-      <p style="font-size:12px;color:#5a6b7d;margin:8px 0 0">※「新規登録を準備」は確認メモの保存までです。本番マスタには書き込みません。</p>`;
+        <button type="button" class="master-add" data-wb-item-same="${esc(card.key)}" data-wb-issue="${esc(iss.id)}" data-wb-cid="${esc(card.customerId)}" data-wb-cname="${esc(card.customerName)}" data-wb-ek="${esc(iss.excelKey || "")}" data-wb-excel="${esc(iss.excelName || "")}">選んだマスタ品目と紐づける</button>
+        <button type="button" class="btn" data-wb-open-confirm="prepare_new" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">読み込んだデータで新規登録を準備する</button>
+        <button type="button" class="btn" data-wb-open-confirm="paper_fix" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">紙台帳の修正が必要</button>
+        <button type="button" class="btn" data-wb-open-confirm="excluded" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">今回の登録対象から外す</button>
+        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">この確認を保留する</button>
+      </div>`;
     } else if (iss.kind === "tensu_missing" || iss.kind === "multi_page_info") {
       body = `<p class="wb-issue-why">${esc(d.ask)}</p>
         <div class="wb-actions">
-          <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">後で確認するため保留</button>
-          ${iss.kind === "multi_page_info" ? `<button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="excluded" data-wb-card="${esc(card.key)}">了解した（参考メモを閉じる）</button>` : ""}
+          <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">この確認を保留する</button>
+          ${iss.kind === "multi_page_info" ? `<button type="button" class="btn" data-wb-open-confirm="excluded" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">了解して一覧から外す</button>` : ""}
         </div>`;
     } else {
       body = `<div class="wb-actions">
-        <button type="button" class="btn" data-wb-decide="${esc(iss.id)}" data-wb-action="excluded" data-wb-card="${esc(card.key)}">登録対象外</button>
-        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">保留</button>
+        <button type="button" class="btn" data-wb-open-confirm="excluded" data-wb-issue="${esc(iss.id)}" data-wb-card="${esc(card.key)}">今回の登録対象から外す</button>
+        <button type="button" class="btn" data-wb-hold="${esc(card.key)}" data-wb-issue="${esc(iss.id)}">この確認を保留する</button>
       </div>`;
     }
-    const decLabel = dec ? ({
-      prepare_new: "新規登録を準備済み（マスタ未書込）",
-      paper_wrong: "紙誤りとして記録",
-      excluded: "対象外として記録",
-      hold: "保留中",
-      link: "紐づけ済み"
-    })[dec.action] || dec.action : "";
     return `<div class="wb-issue" data-wb-issue-block="${esc(iss.id)}">
-      <div class="wb-issue-title">${esc(d.title)}${d.blocker ? "" : "（参考）"}</div>
-      <p class="wb-issue-why">${esc(d.why)}${decLabel ? ` · <b>${esc(decLabel)}</b>` : ""}</p>
+      <div class="wb-issue-title">${esc(d.title)}</div>
+      <p class="wb-issue-why">${esc(d.why)}</p>
       ${body}
     </div>`;
   }).join("");
 
-  const canRegisterOne = card.bucket === "ready" && card.customerId;
-  return `<article class="wb-card ${card.bucket === "ready" ? "is-ready" : "is-review"}" data-wb-card="${esc(card.key)}" id="wb-card-${esc(card.key)}">
+  const canRegisterOne = ws === "ready" && card.customerId;
+  return `<article class="wb-card ${ws === "ready" ? "is-ready" : "is-review"}" data-wb-card="${esc(card.key)}" id="wb-card-${esc(card.key)}">
     <div class="wb-card-head">
       <div>
         <div class="wb-card-title">${esc(card.customerName || card.customerNameRaw || "(客先名なし)")}${card.hasPageMark ? ` · ${esc(card.sheetKey)}` : ""}</div>
-        <div class="wb-card-meta">${card.groupName ? `${esc(card.groupName)} · ` : ""}紙の名称: ${esc(card.customerNameRaw || "—")} · 品目 ${card.itemsMatchedCustomer}/${card.itemCount}</div>
+        <div class="wb-card-meta">${card.groupName ? `${esc(card.groupName)} · ` : ""}紙: ${esc(card.customerNameRaw || "—")} · 品目 ${card.itemsMatchedCustomer}/${card.itemCount} · 確認事項 ${openIssues.length}件</div>
       </div>
-      ${pill}
+      <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+        ${pill}
+        <button type="button" class="btn" style="min-height:40px;padding:8px 12px" data-wb-card-hold="${esc(card.key)}" title="客先全体を後回し。確認待ちから外れます">この客先を保留</button>
+      </div>
     </div>
-    ${issueHtml || `<p style="margin:0;color:#5a6b7d;font-size:14px">追加の確認はありません。</p>`}
+    ${issueHtml || `<p style="margin:0;color:#5a6b7d;font-size:14px">いま確認する事項はありません。</p>`}
     ${canRegisterOne ? `<div class="wb-reg-bar">
       <button type="button" class="master-add" data-wb-reg-one="${esc(card.key)}">この内容でテンプレートを登録する</button>
-      <span style="font-size:12px;color:#5a6b7d">テンプレート登録です。マスタ登録ではありません。</span>
+      <span style="font-size:12px;color:#5a6b7d">テンプレート登録です。マスタ登録ではありません。押すとこの客先は「登録済み」へ移ります。</span>
     </div>` : ""}
   </article>`;
 }
 
-function renderTplHoldPanel() {
-  const q = loadTplHoldQueue();
-  const items = (q.items || []).filter(x => x && x.status !== "done");
-  if (!items.length) {
-    return `<div style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#f4f6f8;font-size:12px;color:#5a7a90">保留中の確認事項はありません。分からないものは「保留する」で後回しにできます（この端末に保存）。</div>`;
-  }
-  return `<div style="margin:0 0 14px;padding:12px 14px;border:1px solid #e0c070;border-radius:10px;background:#fff8e8">
-    <div style="font-weight:800;margin-bottom:6px">保留中の確認（${items.length}件）— ブラウザを閉じても残ります</div>
-    <p class="sync-note" style="margin:0 0 8px">後から続きができます。印刷・CSVは次の段階で用意します。</p>
-    <div class="master-list">${items.map(it => `
-      <div class="master-row"><div class="master-row-body" style="width:100%">
-        <div class="master-row-title">${esc(it.customerNameRaw || it.customerName || "(名称なし)")}${it.sheetKey && it.sheetKey !== "1" ? ` · ${esc(it.sheetKey)}` : ""}</div>
-        <div class="master-row-meta">${esc(it.groupName || "")} · ${esc(it.issueTitle || "")} · ${esc((it.ask || "").slice(0, 80))}</div>
-        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn" data-wb-hold-resume="${esc(it.id)}">この内容を画面に表示</button>
-          <button type="button" class="btn" data-wb-hold-done="${esc(it.id)}" style="color:#0f6e56">解決したので一覧から外す</button>
+function renderWbQueuePanel(kind, cards) {
+  const records = listTplWbRecords(kind);
+  const titles = {
+    prepare_new: "新規マスタ登録待ち",
+    paper_fix: "紙台帳の修正待ち",
+    excluded: "登録対象外",
+    held: "保留中"
+  };
+  const hints = {
+    prepare_new: "本番マスタにはまだ書き込んでいません。内容の確認・修正・取消ができます。",
+    paper_fix: "Excelやマスタは自動では変えません。修正後のExcelを読み直すと再照合できます。確認票にも出せます。",
+    excluded: "マスタや過去伝票は削除していません。理由の確認と取消ができます。",
+    held: "確認待ち一覧からは外れています。再開すると確認待ちに戻ります。"
+  };
+  if (kind === "held") {
+    const holdItems = (loadTplHoldQueue().items || []).filter(x => x && x.status !== "done");
+    const cardHeld = cards.filter(c => c.workStatus === "held");
+    if (!holdItems.length && !cardHeld.length) {
+      return `<p class="wb-lead">保留中はありません。</p>`;
+    }
+    return `<div>
+      <p class="wb-lead">${hints.held}</p>
+      ${cardHeld.map(c => `<div class="wb-card" style="margin-bottom:8px">
+        <div class="wb-card-title">${esc(c.customerName || c.customerNameRaw)} · 客先全体の保留</div>
+        <div class="wb-actions">
+          <button type="button" class="master-add" data-wb-card-hold-clear="${esc(c.key)}">保留を解除して確認を再開</button>
         </div>
-      </div></div>`).join("")}</div>
+      </div>`).join("")}
+      ${holdItems.map(it => `<div class="wb-card" style="margin-bottom:8px">
+        <div class="wb-card-title">${esc(it.customerNameRaw || it.customerName || "")} · 確認事項の保留</div>
+        <div class="wb-card-meta">${esc(it.issueTitle || "")}</div>
+        <div class="wb-actions">
+          <button type="button" class="btn" data-wb-hold-resume="${esc(it.id)}">確認を再開</button>
+          <button type="button" class="btn" data-wb-hold-done="${esc(it.id)}">保留一覧から外す</button>
+        </div>
+      </div>`).join("")}
+    </div>`;
+  }
+  if (!records.length && !(cards || []).filter(c => c.workStatus === kind).length) {
+    return `<p class="wb-lead">${titles[kind] || kind}の件はありません。</p>`;
+  }
+  const fromCards = (cards || []).filter(c => c.workStatus === kind);
+  return `<div>
+    <p class="wb-lead">${hints[kind] || ""}</p>
+    <p style="font-size:12px;color:#5a6b7d;margin:0 0 8px">客先カード ${fromCards.length} · 記録 ${records.length}（件数の意味が違うので分けて表示）</p>
+    ${records.map(r => `<div class="wb-card" style="margin-bottom:8px">
+      <div class="wb-card-title">${esc(r.customerNameRaw || r.customerName || r.title || r.id)}</div>
+      <div class="wb-card-meta">${esc(r.groupName || "")}${r.excludeReason ? ` · 理由: ${esc(wbExcludeReasonLabel(r.excludeReason))}` : ""}${r.whatWrong ? ` · 誤り: ${esc(r.whatWrong)}` : ""}${r.correctInfo ? ` · 正しい情報: ${esc(r.correctInfo)}` : ""}</div>
+      ${r.items && r.items.length ? `<div style="font-size:13px;margin:6px 0">品目: ${esc(r.items.map(i => i.name).filter(Boolean).slice(0, 12).join("、"))}${r.items.length > 12 ? "…" : ""}</div>` : ""}
+      ${r.missing && r.missing.length ? `<div style="font-size:12px;color:#8a5a00">不足: ${esc(r.missing.join("、"))}</div>` : ""}
+      ${r.duplicateHints && r.duplicateHints.length ? `<div style="font-size:12px;color:#8a5a00">重複の可能性: ${esc(r.duplicateHints.join("、"))}</div>` : ""}
+      <div class="wb-actions">
+        ${r.cardKey ? `<button type="button" class="btn" data-wb-focus-card="${esc(r.cardKey)}">元のカードを見る</button>` : ""}
+        <button type="button" class="btn" data-wb-rec-cancel="${esc(r.id)}" style="color:#993c1d">この記録を取り消す</button>
+      </div>
+    </div>`).join("") || (fromCards.length ? fromCards.map(c => `<div class="wb-card"><div class="wb-card-title">${esc(c.customerName || c.customerNameRaw)}</div>
+      <button type="button" class="btn" data-wb-focus-card="${esc(c.key)}">カードを開く</button></div>`).join("") : "")}
   </div>`;
+}
+
+function renderWbConfirmModal() {
+  const c = state.tplLab.excel && state.tplLab.excel.wbConfirm;
+  if (!c) return "";
+  const card = ((state.tplLab.excel && state.tplLab.excel._wbCards) || []).find(x => x.key === c.cardKey);
+  const snap = c.snapshot || (card ? buildWbCardSnapshot(card, state.tplLab.excel.result) : null);
+  if (c.action === "prepare_new" && snap) {
+    return `<div class="detail-overlay" id="wb-confirm-overlay">
+      <div class="master-form-panel" style="max-width:560px;max-height:90vh;overflow:auto">
+        <h3>新規マスタ登録の準備（書き込みません）</h3>
+        <p style="font-size:13px;color:#5a6b7d;line-height:1.5">内容を確認して保存すると「新規マスタ登録待ち」一覧に入ります。本番マスタにはまだ反映しません。あとから取消できます。</p>
+        <div class="wb-compare" style="grid-template-columns:1fr">
+          <div><div class="wb-compare-label">読み込んだ客先名</div><div class="wb-compare-name">${esc(snap.customerNameRaw || "—")}</div></div>
+          <div style="margin-top:8px"><div class="wb-compare-label">グループ</div><div>${esc(snap.groupName || "（Excelになし）")}</div></div>
+          <div style="margin-top:8px"><div class="wb-compare-label">取扱品目（${snap.itemCount}）</div>
+            <div style="font-size:14px;line-height:1.5">${esc((snap.items || []).map(i => i.name).filter(Boolean).join("、") || "（なし）")}</div></div>
+          <div style="margin-top:8px;color:#8a5a00"><div class="wb-compare-label">登録に必要な不足情報</div>
+            <div>${esc((snap.missing || []).join("、") || "特になし")}</div></div>
+          <div style="margin-top:8px;color:#8a5a00"><div class="wb-compare-label">重複登録の可能性</div>
+            <div>${esc((snap.duplicateHints || []).join("、") || "近いマスタ名は見つかりませんでした")}</div></div>
+        </div>
+        <label class="lbl" style="margin-top:10px">メモ（任意）</label>
+        <input type="text" id="wb-confirm-note" value="${esc(c.note || "")}" placeholder="担当者向けメモ">
+        <div class="master-form-actions" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button type="button" class="master-add" id="wb-confirm-save">候補として保存する</button>
+          <button type="button" class="btn btn-ghost" id="wb-confirm-cancel" style="background:#f4f3ef">やめる</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (c.action === "paper_fix") {
+    return `<div class="detail-overlay" id="wb-confirm-overlay">
+      <div class="master-form-panel" style="max-width:520px;max-height:90vh;overflow:auto">
+        <h3>紙台帳の修正が必要</h3>
+        <p style="font-size:13px;color:#5a6b7d;line-height:1.5">記録すると「紙台帳の修正待ち」へ移り、確認票にも出せます。Excel・マスタは自動では変更しません。</p>
+        <div class="wb-compare-name" style="margin:8px 0">${esc((snap && snap.customerNameRaw) || c.excelName || "—")}</div>
+        <label class="lbl">何が間違っているか</label>
+        <input type="text" id="wb-confirm-wrong" value="${esc(c.whatWrong || "")}" placeholder="例: 客先名の店舗が違う / 品目名の誤字">
+        <label class="lbl" style="margin-top:8px">正しい情報</label>
+        <input type="text" id="wb-confirm-correct" value="${esc(c.correctInfo || "")}" placeholder="分かっている正しい名称など">
+        <label class="lbl" style="margin-top:8px">メモ</label>
+        <input type="text" id="wb-confirm-note" value="${esc(c.note || "")}" placeholder="任意">
+        <div class="master-form-actions" style="margin-top:12px;gap:8px">
+          <button type="button" class="master-add" id="wb-confirm-save">修正待ちに保存</button>
+          <button type="button" class="btn" id="wb-confirm-cancel" style="background:#f4f3ef">やめる</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (c.action === "excluded") {
+    const opts = WB_EXCLUDE_REASONS.map(r =>
+      `<label style="display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;font-weight:700">
+        <input type="radio" name="wb-excl-reason" value="${esc(r.v)}" ${c.excludeReason === r.v ? "checked" : ""}> ${esc(r.t)}
+      </label>`
+    ).join("");
+    return `<div class="detail-overlay" id="wb-confirm-overlay">
+      <div class="master-form-panel" style="max-width:520px;max-height:90vh;overflow:auto">
+        <h3>今回の登録対象から外す</h3>
+        <p style="font-size:13px;color:#5a6b7d;line-height:1.5">確認待ちから外れ、「登録対象外」一覧に入ります。マスタや過去伝票は削除しません。あとから取消できます。</p>
+        <div class="wb-compare-name" style="margin:8px 0">${esc((snap && snap.customerNameRaw) || "—")}</div>
+        <div style="margin:10px 0">${opts}</div>
+        <label class="lbl">補足（その他のときなど）</label>
+        <input type="text" id="wb-confirm-note" value="${esc(c.note || "")}" placeholder="任意">
+        <div class="master-form-actions" style="margin-top:12px;gap:8px">
+          <button type="button" class="master-add" id="wb-confirm-save">対象外として保存</button>
+          <button type="button" class="btn" id="wb-confirm-cancel" style="background:#f4f3ef">やめる</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  return "";
 }
 
 function renderTplLabExcel() {
@@ -9666,12 +9966,21 @@ function renderTplLabExcel() {
   const r = ex.result;
   const t = r && r.totals;
   const cards = r ? buildTplWorkbenchCards(r) : [];
-  const readyCards = cards.filter(c => c.bucket === "ready");
-  const reviewCards = cards.filter(c => c.bucket !== "ready");
+  const by = (st) => cards.filter(c => c.workStatus === st);
+  const reviewCards = by("review");
+  const readyCards = by("ready");
+  const prepareCards = by("prepare_new");
+  const paperCards = by("paper_fix");
+  const heldCards = by("held");
+  const exclCards = by("excluded");
+  const regCards = by("registered");
   const autoCount = collectAutoRegistrableBlocks(r || {}).length;
-  const holdN = (loadTplHoldQueue().items || []).filter(x => x.status !== "done").length;
+  const holdIssueN = (loadTplHoldQueue().items || []).filter(x => x.status !== "done").length;
   const filter = (ex.wbFilter || "review");
-  const shown = filter === "ready" ? readyCards : (filter === "all" ? cards : reviewCards);
+  const queueFilters = ["prepare_new", "paper_fix", "held", "excluded", "registered"];
+  const shownCards = queueFilters.includes(filter) ? [] : (
+    filter === "ready" ? readyCards : (filter === "all" ? cards : reviewCards)
+  );
 
   let work = "";
   if (ex.error) {
@@ -9690,11 +9999,16 @@ function renderTplLabExcel() {
   } else {
     work = `
       <div class="wb-summary">
-        <div class="wb-stat"><div class="n">${readyCards.length}</div><div class="l">登録できる</div></div>
-        <div class="wb-stat"><div class="n">${reviewCards.length}</div><div class="l">確認待ち</div></div>
-        <div class="wb-stat"><div class="n">${holdN}</div><div class="l">保留中</div></div>
-        <div class="wb-stat"><div class="n">${t.fileCount || 0}</div><div class="l">読込ファイル</div></div>
+        <div class="wb-stat"><div class="n">${reviewCards.length}</div><div class="l">確認待ち（客先）</div></div>
+        <div class="wb-stat"><div class="n">${readyCards.length}</div><div class="l">登録できる（客先）</div></div>
+        <div class="wb-stat"><div class="n">${prepareCards.length}</div><div class="l">新規登録待ち</div></div>
+        <div class="wb-stat"><div class="n">${paperCards.length}</div><div class="l">紙修正待ち</div></div>
+        <div class="wb-stat"><div class="n">${heldCards.length}</div><div class="l">保留中（客先）</div></div>
+        <div class="wb-stat"><div class="n">${holdIssueN}</div><div class="l">保留中（確認事項）</div></div>
+        <div class="wb-stat"><div class="n">${exclCards.length}</div><div class="l">対象外</div></div>
+        <div class="wb-stat"><div class="n">${regCards.length}</div><div class="l">テンプレ登録済み</div></div>
       </div>
+      <p class="wb-lead">上の件数は<strong>客先カード単位</strong>です。保留の確認事項件数は別枠です（混ぜません）。対応すると確認待ちが減っていきます。</p>
       <div class="wb-toolbar">
         <button type="button" class="master-add" id="tpl-excel-bulk-register" ${autoCount && !ex.busy ? "" : "disabled"}>問題のない客先をまとめてテンプレート登録（${autoCount}）</button>
         <label class="btn" style="display:inline-flex;align-items:center;cursor:pointer;margin:0">
@@ -9702,14 +10016,24 @@ function renderTplLabExcel() {
           <input type="file" id="tpl-excel-files" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple hidden ${ex.busy ? "disabled" : ""}>
         </label>
         <button type="button" class="btn" id="tpl-excel-reanalyze" ${(ex.files && ex.files.length && !ex.busy) ? "" : "disabled"}>もう一度照合する</button>
+        ${paperCards.length || listTplWbRecords("paper_fix").length
+          ? `<button type="button" class="btn" id="wb-paper-fix-ticket">紙修正の確認票を出す</button>` : ""}
       </div>
       ${ex.lastBulkSummary ? `<p class="wb-lead">前回のテンプレート登録: 新規 ${ex.lastBulkSummary.created} · 更新 ${ex.lastBulkSummary.updated} · 変更なし ${ex.lastBulkSummary.unchanged}</p>` : ""}
       <div class="wb-filters">
         <button type="button" class="btn${filter === "review" ? " active" : ""}" data-wb-filter="review">確認待ち（${reviewCards.length}）</button>
         <button type="button" class="btn${filter === "ready" ? " active" : ""}" data-wb-filter="ready">登録できる（${readyCards.length}）</button>
-        <button type="button" class="btn${filter === "all" ? " active" : ""}" data-wb-filter="all">すべて（${cards.length}）</button>
+        <button type="button" class="btn${filter === "prepare_new" ? " active" : ""}" data-wb-filter="prepare_new">新規登録待ち（${prepareCards.length}）</button>
+        <button type="button" class="btn${filter === "paper_fix" ? " active" : ""}" data-wb-filter="paper_fix">紙修正待ち（${paperCards.length}）</button>
+        <button type="button" class="btn${filter === "held" ? " active" : ""}" data-wb-filter="held">保留中（${heldCards.length}）</button>
+        <button type="button" class="btn${filter === "excluded" ? " active" : ""}" data-wb-filter="excluded">対象外（${exclCards.length}）</button>
+        <button type="button" class="btn${filter === "registered" ? " active" : ""}" data-wb-filter="registered">登録済み（${regCards.length}）</button>
       </div>
-      <div id="wb-card-list">${shown.map((c, i) => renderTplWorkbenchCard(c, i)).join("") || `<div class="empty" style="padding:20px">この一覧には件がありません</div>`}</div>
+      <div id="wb-card-list">
+        ${queueFilters.includes(filter)
+          ? renderWbQueuePanel(filter, cards)
+          : (shownCards.map((c, i) => renderTplWorkbenchCard(c, i)).join("") || `<div class="empty" style="padding:20px">この一覧には客先がありません。ほかのタブを見てください。</div>`)}
+      </div>
     `;
   }
 
@@ -9741,9 +10065,9 @@ function renderTplLabExcel() {
     </div>
     <h3>台帳テンプレートの登録作業台</h3>
     <p class="wb-lead">紙とマスタを見比べて判断します。ここで行うのはテンプレート登録です（本番マスタへの書き込みはしません）。</p>
-    ${renderTplHoldPanel()}
     ${work}
     ${legacy}
+    ${renderWbConfirmModal()}
     </div>`;
 }
 
@@ -10257,9 +10581,21 @@ async function bindTplLabEvents() {
 
   function wbAdvanceFocus(cardKey) {
     const cards = (state.tplLab.excel && state.tplLab.excel._wbCards) || [];
+    // 同じ客先に未確認が残っていればそこへ。なければ次の確認待ちへ
+    const cur = cards.find(c => c.key === cardKey);
+    if (cur && (cur.workStatus || classifyTplWorkbenchCardStatus(cur)) === "review") {
+      const stillOpen = (cur.issues || []).some(x => describeTplIssue(x).blocker && !tplIssueClearedByDecision(x) && !tplIssueIsHeld(x));
+      if (stillOpen) {
+        state.tplLab.excel.wbFocusCard = cardKey;
+        state.tplLab.excel.wbFilter = "review";
+        return;
+      }
+    }
     const idx = cards.findIndex(c => c.key === cardKey);
-    const next = cards.slice(idx + 1).find(c => c.bucket !== "ready") || cards.slice(idx + 1)[0] || cards[0];
-    state.tplLab.excel.wbFocusCard = next ? next.key : cardKey;
+    const next = cards.slice(idx + 1).find(c => (c.workStatus || classifyTplWorkbenchCardStatus(c)) === "review")
+      || cards.find(c => c.key !== cardKey && (c.workStatus || classifyTplWorkbenchCardStatus(c)) === "review");
+    state.tplLab.excel.wbFocusCard = next ? next.key : "";
+    state.tplLab.excel.wbFilter = "review";
   }
 
   const excelFiles = document.getElementById("tpl-excel-files");
@@ -10482,23 +10818,166 @@ async function bindTplLabEvents() {
     };
   });
 
-  document.querySelectorAll("[data-wb-decide]").forEach(btn => {
+  document.querySelectorAll("[data-wb-open-confirm]").forEach(btn => {
     btn.onclick = () => {
-      const issueId = btn.getAttribute("data-wb-decide");
-      const action = btn.getAttribute("data-wb-action");
+      const action = btn.getAttribute("data-wb-open-confirm");
+      const issueId = btn.getAttribute("data-wb-issue") || "";
       const cardKey = btn.getAttribute("data-wb-card") || "";
-      if (!issueId || !action) return;
-      setTplWbDecision(issueId, { action, note: "" });
-      const labels = {
-        prepare_new: "新規登録の準備として記録しました（マスタ未書込）",
-        paper_wrong: "紙の情報が誤りとして記録しました",
-        excluded: "登録対象外として記録しました"
+      const cards = (state.tplLab.excel && state.tplLab.excel._wbCards) || [];
+      const card = cards.find(c => c.key === cardKey);
+      const snap = card ? buildWbCardSnapshot(card, state.tplLab.excel.result) : null;
+      const iss = card && (card.issues || []).find(x => x.id === issueId);
+      state.tplLab.excel.wbConfirm = {
+        action: action === "paper_wrong" ? "paper_fix" : action,
+        issueId,
+        cardKey,
+        snapshot: snap,
+        excelName: (iss && (iss.excelName || iss.customerNameRaw)) || (snap && snap.customerNameRaw) || "",
+        note: "",
+        whatWrong: "",
+        correctInfo: "",
+        excludeReason: "out_of_scope"
       };
-      toast(labels[action] || "記録しました");
-      wbAdvanceFocus(cardKey);
       render();
     };
   });
+
+  const wbConfirmCancel = document.getElementById("wb-confirm-cancel");
+  if (wbConfirmCancel) wbConfirmCancel.onclick = () => {
+    state.tplLab.excel.wbConfirm = null;
+    render();
+  };
+  const wbConfirmOverlay = document.getElementById("wb-confirm-overlay");
+  if (wbConfirmOverlay) wbConfirmOverlay.onclick = (e) => {
+    if (e.target === wbConfirmOverlay) {
+      state.tplLab.excel.wbConfirm = null;
+      render();
+    }
+  };
+  const wbConfirmSave = document.getElementById("wb-confirm-save");
+  if (wbConfirmSave) wbConfirmSave.onclick = () => {
+    const c = state.tplLab.excel && state.tplLab.excel.wbConfirm;
+    if (!c) return;
+    const noteEl = document.getElementById("wb-confirm-note");
+    const note = noteEl ? noteEl.value : "";
+    const snap = c.snapshot || {};
+    if (c.action === "prepare_new") {
+      setTplWbDecision(c.issueId, { action: "prepare_new", cardKey: c.cardKey, note });
+      upsertTplWbRecord({
+        kind: "prepare_new",
+        issueId: c.issueId,
+        cardKey: c.cardKey,
+        customerNameRaw: snap.customerNameRaw,
+        customerName: snap.customerName,
+        groupName: snap.groupName,
+        items: snap.items || [],
+        missing: snap.missing || [],
+        duplicateHints: snap.duplicateHints || [],
+        note
+      });
+      toast("新規マスタ登録待ちに保存しました（本番マスタ未書込・取消可）");
+    } else if (c.action === "paper_fix") {
+      const wrong = (document.getElementById("wb-confirm-wrong") || {}).value || "";
+      const correct = (document.getElementById("wb-confirm-correct") || {}).value || "";
+      if (!String(wrong).trim()) {
+        toast("「何が間違っているか」を入力してください", "error");
+        return;
+      }
+      setTplWbDecision(c.issueId, { action: "paper_fix", cardKey: c.cardKey, whatWrong: wrong, correctInfo: correct, note });
+      upsertTplWbRecord({
+        kind: "paper_fix",
+        issueId: c.issueId,
+        cardKey: c.cardKey,
+        customerNameRaw: snap.customerNameRaw || c.excelName,
+        groupName: snap.groupName,
+        whatWrong: wrong,
+        correctInfo: correct,
+        note
+      });
+      toast("紙台帳の修正待ちに保存しました（Excel・マスタは未変更）");
+    } else if (c.action === "excluded") {
+      const reasonEl = document.querySelector('input[name="wb-excl-reason"]:checked');
+      const reason = reasonEl ? reasonEl.value : "";
+      if (!reason) {
+        toast("対象外の理由を選んでください", "error");
+        return;
+      }
+      setTplWbDecision(c.issueId, { action: "excluded", cardKey: c.cardKey, excludeReason: reason, note });
+      upsertTplWbRecord({
+        kind: "excluded",
+        issueId: c.issueId,
+        cardKey: c.cardKey,
+        customerNameRaw: snap.customerNameRaw,
+        groupName: snap.groupName,
+        excludeReason: reason,
+        note
+      });
+      toast("登録対象外として保存しました（取消可・マスタは削除しません）");
+    }
+    state.tplLab.excel.wbConfirm = null;
+    if (state.tplLab.excel.result) {
+      try { state.tplLab.excel._wbCards = buildTplWorkbenchCards(state.tplLab.excel.result); } catch (_) { /* ignore */ }
+    }
+    wbAdvanceFocus(c.cardKey);
+    render();
+  };
+
+  document.querySelectorAll("[data-wb-rec-cancel]").forEach(btn => {
+    btn.onclick = () => {
+      if (!confirm("この記録を取り消しますか？　確認待ちに戻ることがあります。")) return;
+      cancelTplWbRecord(btn.getAttribute("data-wb-rec-cancel"));
+      toast("記録を取り消しました");
+      render();
+    };
+  });
+  document.querySelectorAll("[data-wb-focus-card]").forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.getAttribute("data-wb-focus-card");
+      state.tplLab.excel.wbFilter = "review";
+      state.tplLab.excel.wbFocusCard = key;
+      render();
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`wb-card-${key}`);
+        if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+    };
+  });
+  document.querySelectorAll("[data-wb-card-hold]").forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.getAttribute("data-wb-card-hold");
+      setTplWbCardHold(key, true, "客先全体の保留");
+      toast("この客先を保留しました（確認待ちから外れます・再開可）");
+      wbAdvanceFocus(key);
+      render();
+    };
+  });
+  document.querySelectorAll("[data-wb-card-hold-clear]").forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.getAttribute("data-wb-card-hold-clear");
+      setTplWbCardHold(key, false);
+      state.tplLab.excel.wbFilter = "review";
+      state.tplLab.excel.wbFocusCard = key;
+      toast("保留を解除しました。確認待ちに戻ります");
+      render();
+    };
+  });
+  const paperTicket = document.getElementById("wb-paper-fix-ticket");
+  if (paperTicket) paperTicket.onclick = () => {
+    const rows = listTplWbRecords("paper_fix").map((r, i) => ({
+      publicNo: `P-${String(i + 1).padStart(3, "0")}`,
+      issueId: r.id,
+      groupName: r.groupName || "",
+      customerName: r.customerNameRaw || "",
+      problem: "紙台帳の修正が必要",
+      why: r.whatWrong || "",
+      ask: r.correctInfo ? `正しい情報の確認: ${r.correctInfo}` : "正しい紙台帳の内容を確認してください",
+      choices: "修正する / 対象外 / 保留",
+      nextAction: "修正後のExcelを読み直して再照合する（マスタは自動変更しません）",
+      status: "open"
+    }));
+    if (!rows.length) return toast("紙修正待ちの記録がありません", "error");
+    printIntegrityTickets(rows);
+  };
 
   document.querySelectorAll("[data-wb-reg-one]").forEach(btn => {
     btn.onclick = async () => {
@@ -10609,6 +11088,7 @@ async function bindTplLabEvents() {
         id: tplHoldId(),
         status: "held",
         createdAt: new Date().toISOString(),
+        cardKey: card.key,
         groupName: card.groupName || "",
         customerNameRaw: card.customerNameRaw || "",
         customerName: card.customerName || "",
@@ -10624,8 +11104,8 @@ async function bindTplLabEvents() {
         masterName: iss.masterName || ""
       });
       saveTplHoldQueue(q);
-      setTplWbDecision(issueId, { action: "hold" });
-      toast("保留しました。次の確認へ進めます");
+      setTplWbDecision(issueId, { action: "hold", cardKey: card.key });
+      toast("この確認を保留しました（確認待ちから外れます・再開可）");
       wbAdvanceFocus(cardKey);
       render();
     };
@@ -10634,10 +11114,12 @@ async function bindTplLabEvents() {
   document.querySelectorAll("[data-wb-hold-done]").forEach(btn => {
     btn.onclick = () => {
       const id = btn.getAttribute("data-wb-hold-done");
+      const it = (loadTplHoldQueue().items || []).find(x => x.id === id);
+      if (it && it.issueId) cancelTplWbDecision(it.issueId);
       const q = loadTplHoldQueue();
-      q.items = (q.items || []).map(it => it.id === id ? { ...it, status: "done", doneAt: new Date().toISOString() } : it);
+      q.items = (q.items || []).map(x => x.id === id ? { ...x, status: "done", doneAt: new Date().toISOString() } : x);
       saveTplHoldQueue(q);
-      toast("保留一覧から外しました");
+      toast("保留を解除しました（確認待ちに戻ることがあります）");
       render();
     };
   });
@@ -10647,10 +11129,27 @@ async function bindTplLabEvents() {
       const id = btn.getAttribute("data-wb-hold-resume");
       const it = (loadTplHoldQueue().items || []).find(x => x.id === id);
       if (!it) return;
+      if (it.issueId) cancelTplWbDecision(it.issueId);
+      const q = loadTplHoldQueue();
+      q.items = (q.items || []).map(x => x.id === id ? { ...x, status: "done", doneAt: new Date().toISOString(), resumed: true } : x);
+      saveTplHoldQueue(q);
       state.tplLab.excel = state.tplLab.excel || {};
       state.tplLab.excel.wbFilter = "review";
-      state.tplLab.excel.wbFocusHoldId = id;
-      toast(`保留内容: ${it.issueTitle || ""}\n確認: ${it.ask || ""}\n→ ${it.nextOk || ""}`.slice(0, 180));
+      let focus = it.cardKey || "";
+      if (!focus && it.issueId) {
+        const d = loadTplWbDecisions().byIssue[it.issueId];
+        focus = (d && d.cardKey) || "";
+      }
+      if (!focus) {
+        const cards = (state.tplLab.excel._wbCards) || [];
+        const hit = cards.find(c =>
+          (it.customerId && c.customerId === it.customerId)
+          || (it.customerNameRaw && c.customerNameRaw === it.customerNameRaw)
+        );
+        focus = hit ? hit.key : "";
+      }
+      state.tplLab.excel.wbFocusCard = focus;
+      toast("確認を再開しました（確認待ちに戻します）");
       render();
     };
   });
