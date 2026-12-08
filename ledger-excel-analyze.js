@@ -197,8 +197,23 @@
       .normalize("NFKC")
       .replace(/[\u200B-\u200D\uFEFF\u2060\u00A0]/g, "")
       .replace(/[\r\n\t]+/g, "")
+      // 見た目が同じになりやすい区切り・ダッシュ類を揃える（色名・寸法の数字は残す）
+      .replace(/[‐‑‒–—―−ｰ]/g, "-")
+      .replace(/[･・∙⋅･]/g, "・")
+      .replace(/[〜～]/g, "〜")
+      .replace(/[“”＂"＇']/g, "")
       .replace(/[\s　]+/g, "")
       .toLowerCase();
+  }
+
+  /**
+   * 安全に同一とみなせるか（空白・全半角・不可視・中点／ダッシュ類のみの差）。
+   * R・色・寸法・店舗差はここでは判定しない（呼び出し側で別チェック）。
+   */
+  function itemsVisuallySameSafe(a, b) {
+    const ka = normItemKey(a);
+    const kb = normItemKey(b);
+    return !!(ka && kb && ka === kb);
   }
 
   /**
@@ -657,9 +672,24 @@
         if (!meta.customerId) {
           mismatchKind = "customer_pending";
         } else if (!customerMatched) {
-          const hasCompatCustomerCand = customerItemNames.some(mn =>
-            itemsRentalCompatible(name, mn) && normItemKey(mn) !== rawKey
-          );
+          // 以前: 「客先に他品目がある」だけで name_diff になり、ほぼ全件が表記差確認になっていた
+          const similar = customerItemNames
+            .filter(mn => itemsRentalCompatible(name, mn))
+            .map(mn => {
+              const mk = normItemKey(mn);
+              let score = 0;
+              if (!mk) score = 0;
+              else if (mk === rawKey) score = 100;
+              else if (rawKey.length >= 4 && mk.length >= 4 && (mk.includes(rawKey) || rawKey.includes(mk))) {
+                const shorter = rawKey.length <= mk.length ? rawKey : mk;
+                const longer = rawKey.length <= mk.length ? mk : rawKey;
+                score = Math.round((shorter.length / longer.length) * 90);
+              } else score = 0;
+              return { name: mn, score };
+            })
+            .filter(x => x.score >= 70)
+            .sort((a, b) => b.score - a.score);
+          const bestSimilar = similar[0] || null;
           const rentalConflict = customerItemNames.some(mn => {
             if (itemsRentalCompatible(name, mn)) return false;
             const sa = normItemKeyStripRental(name);
@@ -667,11 +697,13 @@
             return !!(sa && sb && (sa === sb || sa.includes(sb) || sb.includes(sa)));
           });
           const globalExact = allItemKeys.has(rawKey) || allItemKeys.has(k);
-          if (rentalConflict && !hasCompatCustomerCand) mismatchKind = "rental_conflict";
-          else if (hasCompatCustomerCand) mismatchKind = "name_diff";
-          else if (globalExact) mismatchKind = "not_in_customer_prices";
+          if (rentalConflict && !bestSimilar) mismatchKind = "rental_conflict";
+          else if (bestSimilar) {
+            mismatchKind = "name_diff";
+            suggestedGlobal = bestSimilar.name;
+          } else if (globalExact) mismatchKind = "not_in_customer_prices";
           else mismatchKind = "not_in_global";
-          if (rawKey && globalItemAliases[rawKey]) suggestedGlobal = globalItemAliases[rawKey];
+          if (!suggestedGlobal && rawKey && globalItemAliases[rawKey]) suggestedGlobal = globalItemAliases[rawKey];
         }
         return {
           name,
@@ -1162,6 +1194,7 @@
     normKey,
     parseCustomerPageLabel,
     normItemKey,
+    itemsVisuallySameSafe,
     itemRentalFlag,
     itemsRentalCompatible,
     normItemKeyStripRental

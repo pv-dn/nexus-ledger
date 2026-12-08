@@ -107,11 +107,16 @@ try {
   assert(api.statusLabels.includes("未調査") && api.statusLabels.includes("不一致・要確認"), "user-facing status labels");
 
   await page.getByText("マスタ", { exact: true }).first().click();
-  await page.waitForTimeout(400);
   const integTab = page.locator('button.master-subtab[data-master-section="integrity"]');
-  assert(await integTab.count() > 0, "integrity subtab");
-  await integTab.click();
-  await page.waitForTimeout(700);
+  try {
+    await integTab.first().waitFor({ state: "visible", timeout: 15000 });
+    assert(true, "integrity subtab");
+    await integTab.first().click();
+    await page.waitForTimeout(700);
+  } catch (e) {
+    assert(false, "integrity subtab");
+    throw e;
+  }
   let body = await page.locator("#root").innerText();
   assert(body.includes("紙台帳・マスタ照合") || body.includes("いまの状況"), "user-facing heading");
   assert(body.includes("未解決の確認事項") || body.includes("次にやること"), "user wording");

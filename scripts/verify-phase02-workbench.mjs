@@ -57,10 +57,10 @@ try {
   await openBtn.click();
   await page.waitForTimeout(600);
   const body = await page.locator("#root").innerText();
-  assert(body.includes("登録作業台") || body.includes("登録の進め方"), "workbench heading/steps");
+  assert(body.includes("登録作業台"), "workbench heading");
   assert(body.includes("Excelファイルを読み込む") || body.includes("Excelを読み込んで"), "load excel CTA");
-  assert(body.includes("保留"), "hold mention");
-  assert(body.includes("複数ページ") || body.includes("準備中"), "multi-page not-ready notice");
+  assert(body.includes("テンプレート"), "template wording");
+  assert(body.includes("マスタ"), "master distinction");
 } catch (e) {
   failed += 1;
   console.error("FAIL: exception", e.message || e);
