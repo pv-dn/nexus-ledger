@@ -339,9 +339,15 @@ select,input[type=date],input[type=text]{width:100%;padding:10px 12px;border:1px
 .master-subtab[data-master-section="items"]{background:#eef8f1;border-color:#9ecbb0;color:#1a4a32}
 .master-subtab[data-master-section="templates"]{background:#fff8e8;border-color:#e0c98a;color:#5a4a20}
 .master-subtab[data-master-section="integrity"]{background:#eef6f3;border-color:#9ecbb8;color:#1a4a3a}
-.integ-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid transparent;cursor:pointer;vertical-align:middle;line-height:1.4;white-space:nowrap}
+.integ-badge{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:12px;font-weight:800;padding:6px 12px;min-height:36px;border-radius:10px;border:1px solid transparent;cursor:pointer;vertical-align:middle;line-height:1.3;white-space:nowrap;touch-action:manipulation}
 .integ-badge:hover{filter:brightness(.96);outline:2px solid rgba(0,0,0,.08)}
-.integ-badge-sm{font-size:10px;padding:1px 6px}
+.integ-badge-sm{font-size:11px;padding:4px 10px;min-height:32px;border-radius:8px}
+.integ-badge-tap{box-shadow:0 1px 0 rgba(0,0,0,.06)}
+.master-row-actions .master-btn-del{margin-left:4px}
+.integ-filter-bar{display:grid;grid-template-columns:1.4fr 1fr 1fr auto;gap:8px;margin:0 0 10px;align-items:end}
+@media(max-width:720px){.integ-filter-bar{grid-template-columns:1fr 1fr}}
+.integ-next{background:#fff8e8;border:1px solid #e0c98a;border-radius:12px;padding:12px;margin:0 0 12px}
+.integ-next ol{margin:6px 0 0;padding-left:1.2em;font-size:13px;line-height:1.55;color:#333}
 .integ-meta-line{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
 .integ-panel{border:1px solid #c5d6e4;border-radius:12px;padding:12px;background:#f8fbfd;margin-bottom:12px}
 .integ-panel h3{margin:0 0 8px;font-size:15px}
@@ -637,7 +643,7 @@ function bindInstallButtons() {
   updateInstallUi();
 }
 
-const APP_BUILD = "20261208-v137-phase-i-integrity";
+const APP_BUILD = "20261208-v138-integrity-ux";
 /** 復旧基準: v135 Phase0+1（デモ分離・客先×ページ・照合安全化） */
 const RECOVERY_BASELINE = { build: "20261208-v135-phase01-page-safe", note: "Phase2作業台前の復旧基準" };
 const TPL_HOLD_KEY = IS_DEMO ? "lg_tpl_hold_queue_demo_v1" : "lg_tpl_hold_queue_v1";
@@ -2694,11 +2700,12 @@ state = {
   masterItemCols: loadMasterItemCols(),
   masterItemZoom: loadMasterItemZoom(),
   masterForm: null,
-  /** 整合性 Phase I（端末メタのみ・マスタ非書込） */
+  /** 紙台帳・マスタ照合（端末メタのみ・マスタ非書込） */
   integrity: {
     snap: null,
     detailCustomerKey: null,
     ticketFilter: { groupName: "", customerName: "", openOnly: true },
+    listFilter: { query: "", group: "", status: "" },
     busy: false
   },
   /** 台帳テンプレ Lab（端末内のみ・本番保存なし） */
@@ -9764,11 +9771,38 @@ function bindIntegrityEvents() {
     render();
   };
 
+  const goExcel = (customerName) => {
+    state.masterSection = "templates";
+    state.tplLab.view = "excel";
+    state.integrity.detailCustomerKey = null;
+    if (customerName) state.masterCustomer = customerName;
+    render();
+    toast(customerName ? `登録作業台を開きました（${customerName}）` : "登録作業台を開きました");
+  };
+
   document.querySelectorAll("[data-integ-open]").forEach(btn => {
     btn.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
       openDetail(btn.getAttribute("data-integ-open"));
+    };
+  });
+  document.querySelectorAll("[data-integ-goto-excel]").forEach(btn => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      goExcel(btn.getAttribute("data-integ-goto-excel") || "");
+    };
+  });
+  document.querySelectorAll("[data-integ-filter-group]").forEach(btn => {
+    btn.onclick = () => {
+      state.integrity.ticketFilter = {
+        ...state.integrity.ticketFilter,
+        groupName: btn.getAttribute("data-integ-filter-group") || "",
+        openOnly: true
+      };
+      state.masterSection = "integrity";
+      render();
     };
   });
 
@@ -9802,17 +9836,17 @@ function bindIntegrityEvents() {
         by: byEl ? byEl.value : (state.userDisplayName || ""),
         note: formalEl ? formalEl.value : ""
       });
-      toast("回答を保存しました（マスタ未変更）");
+      toast("回答を保存しました（マスタは変えていません）");
       await refreshIntegritySnapshot();
       render();
     };
   });
 
-  const recalc = async () => {
+  const recalc = async (quiet) => {
     state.integrity.busy = true;
     try {
       await refreshIntegritySnapshot();
-      toast("照合を再計算しました");
+      if (!quiet) toast("照合状況を更新しました");
     } catch (e) {
       toast(String(e.message || e), "error");
     }
@@ -9820,9 +9854,34 @@ function bindIntegrityEvents() {
     render();
   };
   const recalcBtn = document.getElementById("integ-recalc");
-  if (recalcBtn) recalcBtn.onclick = () => recalc();
+  if (recalcBtn) recalcBtn.onclick = () => recalc(false);
   const recalcMaster = document.getElementById("integ-recalc-master");
-  if (recalcMaster) recalcMaster.onclick = () => recalc();
+  if (recalcMaster) recalcMaster.onclick = () => recalc(false);
+
+  const openExcel = () => goExcel("");
+  const o1 = document.getElementById("integ-open-excel");
+  if (o1) o1.onclick = openExcel;
+  const o2 = document.getElementById("integ-open-excel-2");
+  if (o2) o2.onclick = openExcel;
+
+  const listApply = document.getElementById("integ-list-apply");
+  if (listApply) listApply.onclick = () => {
+    state.integrity.listFilter = {
+      query: (document.getElementById("integ-list-query") || {}).value || "",
+      group: (document.getElementById("integ-list-group") || {}).value || "",
+      status: (document.getElementById("integ-list-status") || {}).value || ""
+    };
+    render();
+  };
+  const listQuery = document.getElementById("integ-list-query");
+  if (listQuery) {
+    listQuery.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (listApply) listApply.click();
+      }
+    };
+  }
 
   const ticketRows = () => LedgerIntegrity.buildTicketRows(
     state.integrity.snap || { issues: {} },
@@ -9830,16 +9889,16 @@ function bindIntegrityEvents() {
   );
   const csvAll = document.getElementById("integ-ticket-csv");
   if (csvAll) csvAll.onclick = () => {
-    if (!state.integrity.snap) { toast("先に再計算してください", "error"); return; }
-    downloadIntegrityCsv(LedgerIntegrity.buildTicketRows(state.integrity.snap, { openOnly: false }), "integrity-tickets-all.csv");
+    if (!state.integrity.snap) { toast("先に照合状況を更新してください", "error"); return; }
+    downloadIntegrityCsv(LedgerIntegrity.buildTicketRows(state.integrity.snap, { openOnly: true }), "confirm-tickets.csv");
   };
   const printAll = document.getElementById("integ-ticket-print");
   if (printAll) printAll.onclick = () => {
-    if (!state.integrity.snap) { toast("先に再計算してください", "error"); return; }
+    if (!state.integrity.snap) { toast("先に照合状況を更新してください", "error"); return; }
     printIntegrityTickets(LedgerIntegrity.buildTicketRows(state.integrity.snap, { openOnly: true }));
   };
   const csvF = document.getElementById("integ-ticket-csv-f");
-  if (csvF) csvF.onclick = () => downloadIntegrityCsv(ticketRows(), "integrity-tickets-filtered.csv");
+  if (csvF) csvF.onclick = () => downloadIntegrityCsv(ticketRows(), "confirm-tickets-filtered.csv");
   const printF = document.getElementById("integ-ticket-print-f");
   if (printF) printF.onclick = () => printIntegrityTickets(ticketRows());
 
@@ -9856,33 +9915,6 @@ function bindIntegrityEvents() {
     render();
   };
 
-  const surveyAdd = document.getElementById("integ-survey-add");
-  if (surveyAdd) surveyAdd.onclick = () => {
-    const label = (document.getElementById("integ-survey-label") || {}).value || "";
-    const groupName = (document.getElementById("integ-survey-group") || {}).value || "";
-    const fileNameHint = (document.getElementById("integ-survey-file") || {}).value || "";
-    const note = (document.getElementById("integ-survey-note") || {}).value || "";
-    if (!String(label).trim()) {
-      toast("対象ラベルを入力してください", "error");
-      return;
-    }
-    const store = LedgerIntegrity.loadStore(IS_DEMO);
-    const id = "svy_" + Date.now().toString(36);
-    store.survey.targets.push({
-      id,
-      label: String(label).trim(),
-      groupName: String(groupName).trim(),
-      fileNameHint: String(fileNameHint).trim(),
-      note: String(note).trim(),
-      status: "pending",
-      loadedAt: null,
-      reviewedAt: null
-    });
-    store.survey.allTargetsReviewed = false;
-    LedgerIntegrity.saveStore(IS_DEMO, store);
-    refreshIntegritySnapshot().then(() => render());
-  };
-
   document.querySelectorAll("[data-survey-status]").forEach(btn => {
     btn.onclick = () => {
       const id = btn.getAttribute("data-survey-status");
@@ -9891,15 +9923,14 @@ function bindIntegrityEvents() {
       const t = (store.survey.targets || []).find(x => x.id === id);
       if (!t) return;
       t.status = st;
-      if (st === "loaded") t.loadedAt = new Date().toISOString();
+      if (st === "loaded") {
+        t.loadedAt = new Date().toISOString();
+        t.reviewedAt = null;
+        store.survey.allTargetsReviewed = false;
+      }
       if (st === "reviewed") {
         t.reviewedAt = new Date().toISOString();
         if (!t.loadedAt) t.loadedAt = t.reviewedAt;
-      }
-      if (st === "pending") {
-        t.loadedAt = null;
-        t.reviewedAt = null;
-        store.survey.allTargetsReviewed = false;
       }
       LedgerIntegrity.saveStore(IS_DEMO, store);
       refreshIntegritySnapshot().then(() => render());
@@ -9907,7 +9938,7 @@ function bindIntegrityEvents() {
   });
   document.querySelectorAll("[data-survey-del]").forEach(btn => {
     btn.onclick = () => {
-      if (!confirm("この調査対象を削除しますか？")) return;
+      if (!confirm("このExcelを調査一覧から外しますか？（ファイル自体は消えません）")) return;
       const id = btn.getAttribute("data-survey-del");
       const store = LedgerIntegrity.loadStore(IS_DEMO);
       store.survey.targets = (store.survey.targets || []).filter(x => x.id !== id);
@@ -9927,10 +9958,10 @@ function bindIntegrityEvents() {
     } else {
       const pending = (store.survey.targets || []).filter(t => t.status !== "reviewed" && t.status !== "skipped");
       if (pending.length) {
-        if (!confirm(`まだ確認完了でない対象が ${pending.length} 件あります。それでも「全対象調査完了」にしますか？\n（読込だけ＝完了にはしません。確認完了にしてからが推奨です）`)) return;
+        if (!confirm(`まだ「内容確認済み」でないExcelが ${pending.length} 件あります。\nそれでも「対象はすべて揃った」にしますか？\n（読んだだけ＝完了にはしません）`)) return;
       }
       if (!(store.survey.targets || []).length) {
-        toast("対象Excelを先に追加してください", "error");
+        toast("先に登録作業台でExcelを読み込んでください", "error");
         return;
       }
       store.survey.allTargetsReviewed = true;
@@ -9938,7 +9969,12 @@ function bindIntegrityEvents() {
       store.survey.markedCompleteBy = state.userDisplayName || state.userShortId || "";
     }
     LedgerIntegrity.saveStore(IS_DEMO, store);
-    refreshIntegritySnapshot().then(() => render());
+    refreshIntegritySnapshot().then(() => {
+      toast(store.survey.allTargetsReviewed
+        ? "全体の調査を完了にしました。紙なし客先の確認事項が出ることがあります"
+        : "全体の調査完了を取り消しました");
+      render();
+    });
   };
 }
 
@@ -10010,8 +10046,18 @@ async function bindTplLabEvents() {
       state.tplLab.excel.lastDiagText = LedgerExcelAnalyze.buildAnonymousDiagnosticReport
         ? LedgerExcelAnalyze.buildAnonymousDiagnosticReport(result)
         : "";
+      let surveyNote = "";
+      if (window.LedgerIntegrity) {
+        try {
+          const sync = LedgerIntegrity.syncSurveyFromExcel(IS_DEMO, result, list);
+          surveyNote = sync.added || sync.recheck
+            ? ` / 調査一覧 +${sync.added}${sync.recheck ? `・再確認${sync.recheck}` : ""}`
+            : "";
+          await refreshIntegritySnapshot();
+        } catch (e) { console.warn(e); }
+      }
       if (!quiet) {
-        toast(`解析完了: ブロック ${result.totals.blockCount} / 客先照合 ${result.totals.customerMatched} / 自動登録可 ${result.totals.autoRegistrableCount || 0} / 要確認 ${result.totals.needsReviewCount || 0}`);
+        toast(`解析完了: ブロック ${result.totals.blockCount} / 客先照合 ${result.totals.customerMatched} / 自動登録可 ${result.totals.autoRegistrableCount || 0} / 要確認 ${result.totals.needsReviewCount || 0}${surveyNote}`);
       }
       return result;
     } catch (e) {
@@ -10663,6 +10709,7 @@ async function bindTplLabEvents() {
     if (!d.blankImageId) return toast("ブランク画像を取り込んでください", "error");
     await LedgerTemplateLab.putTemplate(d);
     await refreshTplLabList();
+    try { await refreshIntegritySnapshot(); } catch (e) { console.warn(e); }
     toast("端末内に保存しました");
   };
 
@@ -10869,9 +10916,9 @@ function integrityBadgeHtml(statusKey, opts) {
   const o = opts || {};
   const meta = (window.LedgerIntegrity && LedgerIntegrity.STATUS[statusKey])
     || { label: statusKey || "?", color: "#666", bg: "#eee" };
-  const cls = o.small ? "integ-badge integ-badge-sm" : "integ-badge";
+  const cls = (o.small ? "integ-badge integ-badge-sm" : "integ-badge") + " integ-badge-tap";
   const extra = o.attr || "";
-  return `<button type="button" class="${cls}" style="color:${meta.color};background:${meta.bg};border-color:${meta.color}33" ${extra} title="照合状況の詳細">${esc(meta.label)}</button>`;
+  return `<button type="button" class="${cls}" style="color:${meta.color};background:${meta.bg};border-color:${meta.color}44" ${extra} title="確認事項を見る">${esc(meta.label)}</button>`;
 }
 
 function integrityItemBadgeHtml(statusKey, opts) {
@@ -10907,193 +10954,218 @@ function findIntegrityCustomer(keyOrName) {
 
 function renderIntegrityDetailPanel(custRow) {
   if (!custRow) return "";
-  const issues = (custRow.issueIds || []).map(id => (state.integrity.snap.issues || {})[id]).filter(Boolean);
+  const issues = (custRow.issueIds || [])
+    .map(id => (state.integrity.snap.issues || {})[id])
+    .filter(iss => iss && !(iss.kind === "no_template" && !(state.integrity.snap && state.integrity.snap.surveyComplete)));
   const itemHtml = (custRow.items || []).map(it => `
     <div class="master-row" style="padding:6px 0">
       <div class="master-row-body">
         <div class="master-row-title" style="font-size:13px">${esc(it.name)} ${integrityItemBadgeHtml(it.status, { small: true })}</div>
-        <div class="master-row-meta">${it.code ? `コード ${esc(it.code)} · ` : ""}${esc(it.source || "")}</div>
+        <div class="master-row-meta">${it.code ? `コード ${esc(it.code)} · ` : ""}${esc(it.source === "paper" ? "紙台帳" : it.source === "master" ? "マスタ" : "両方")}</div>
       </div>
-    </div>`).join("") || `<div class="empty" style="padding:12px">品目の照合行がありません（テンプレ未登録の可能性）</div>`;
+    </div>`).join("") || `<div class="empty" style="padding:12px">まだ品目の照合がありません（未調査またはテンプレート未登録）</div>`;
   const issueHtml = issues.map(iss => {
-    const choices = (iss.choices || []).map(ch => {
+    const choices = [`<option value="">（未選択）</option>`].concat((iss.choices || []).map(ch => {
       const v = ch.v || ch;
       const t = ch.t || ch;
       const sel = iss.answer && iss.answer.choice === v ? "selected" : "";
       return `<option value="${esc(v)}" ${sel}>${esc(t)}</option>`;
-    }).join("");
+    })).join("");
+    const pub = iss.publicNo ? `確認番号 ${esc(iss.publicNo)}` : "確認番号（回答保存で採番）";
     return `<div class="integ-issue-card" data-integ-issue="${esc(iss.id)}">
-      <div class="iss-id">確認ID: ${esc(iss.id)}</div>
+      <div class="iss-id">${pub}</div>
       <div style="font-weight:700;margin:4px 0">${esc(iss.title || "")}</div>
-      <p style="font-size:12px;margin:0 0 6px;color:#444"><b>なぜ:</b> ${esc(iss.why || "")}</p>
-      <p style="font-size:12px;margin:0 0 8px;color:#444"><b>確認:</b> ${esc(iss.ask || "")}</p>
+      <p style="font-size:12px;margin:0 0 6px;color:#444"><b>なぜ問題か:</b> ${esc(iss.why || "")}</p>
+      <p style="font-size:12px;margin:0 0 8px;color:#444"><b>確認してほしいこと:</b> ${esc(iss.ask || "")}</p>
       <label class="lbl">回答</label>
-      <select data-integ-choice="${esc(iss.id)}">${choices}<option value="">（未選択）</option></select>
+      <select data-integ-choice="${esc(iss.id)}">${choices}</select>
       <label class="lbl" style="margin-top:6px">正式名称・補足</label>
-      <input type="text" data-integ-formal="${esc(iss.id)}" value="${esc((iss.answer && iss.answer.formalName) || "")}" placeholder="正式名称やメモ">
+      <input type="text" data-integ-formal="${esc(iss.id)}" value="${esc((iss.answer && iss.answer.formalName) || "")}" placeholder="分かった正式名称やメモ">
       <label class="lbl" style="margin-top:6px">確認者</label>
       <input type="text" data-integ-by="${esc(iss.id)}" value="${esc((iss.answer && iss.answer.by) || state.userDisplayName || "")}" placeholder="氏名">
       <div class="row-btns" style="margin-top:8px;gap:6px;flex-wrap:wrap">
         <button type="button" class="btn btn-primary" data-integ-answer="${esc(iss.id)}">回答を保存</button>
-        <span style="font-size:11px;color:#7a8a9a">状態: ${esc(iss.status || "open")}${iss.answer && iss.answer.at ? ` · ${esc(String(iss.answer.at).slice(0, 10))}` : ""}</span>
+        <button type="button" class="btn" data-integ-goto-excel="${esc(custRow.customerName)}">登録作業台へ</button>
       </div>
-      <p style="font-size:11px;color:#5a7a90;margin:8px 0 0">回答後: エイリアス登録やテンプレ追記は手動。マスタへの自動書込はしません（Phase I）。</p>
+      <p style="font-size:11px;color:#5a7a90;margin:8px 0 0"><b>回答後:</b> ${esc(iss.nextOk || "登録作業台で必要な対応をする（マスタへは自動書き込みしません）")}</p>
     </div>`;
-  }).join("") || `<p style="font-size:12px;color:#5a7a90">未解決の確認事項はありません。</p>`;
+  }).join("") || `<p style="font-size:12px;color:#5a7a90">${custRow.status === "unsurveyed" ? "まだ調査前です。確認事項はありません。" : "いま確認が必要な事項はありません。"}</p>`;
 
   return `
     <div class="detail-overlay" id="integ-detail-overlay">
       <div class="master-form-panel" style="max-width:560px;max-height:90vh;overflow:auto">
-        <h3>照合状況 — ${esc(custRow.customerName)}</h3>
+        <h3>${esc(custRow.customerName)}</h3>
         <div class="integ-meta-line">
           ${integrityBadgeHtml(custRow.status)}
-          <span style="font-size:12px;color:#5a7a90">テンプレ ${custRow.templateCount} · 紙ページ ${custRow.pageCountHave}/${custRow.pageCountExpected}</span>
-          <span style="font-size:11px;color:#7a8a9a">登録${custRow.registered ? "済" : "未"} · 照合${custRow.matched ? "済" : "未"} · 読取検証${custRow.readVerified ? "済" : "未"}（別管理）</span>
+          <span style="font-size:12px;color:#5a7a90">紙ページ ${custRow.pageCountHave}/${custRow.pageCountExpected || "—"}</span>
         </div>
+        <p style="font-size:11px;color:#7a8a9a;margin:6px 0 0">テンプレート登録・照合・読取検証は別々の印です</p>
         <h4 style="margin:14px 0 6px;font-size:13px">取扱品目ごとの照合</h4>
         <div class="master-list" style="max-height:180px;overflow:auto">${itemHtml}</div>
-        <h4 style="margin:14px 0 6px;font-size:13px">確認事項（回答欄）</h4>
+        <h4 style="margin:14px 0 6px;font-size:13px">確認事項</h4>
         ${issueHtml}
-        <div class="master-form-actions" style="margin-top:12px">
+        <div class="master-form-actions" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn" data-integ-goto-excel="${esc(custRow.customerName)}">この客先の登録作業へ</button>
           <button type="button" class="btn btn-ghost" id="integ-detail-close" style="background:#f4f3ef;color:#1a1a2e">閉じる</button>
         </div>
       </div>
     </div>`;
 }
 
+function surveyStatusLabel(st) {
+  return ({ pending: "未着手", loaded: "読込済み（確認まだ）", reviewed: "内容確認済み", skipped: "対象外" })[st] || st || "未着手";
+}
+
 function renderIntegritySection() {
   const snap = state.integrity.snap;
   if (!snap) {
-    return `<div class="integ-panel"><p>照合状況を計算中…（「再計算」を押してください）</p>
-      <button type="button" class="btn btn-primary" id="integ-recalc">再計算</button></div>`;
+    return `<div class="integ-panel"><p>いまの照合状況を読み込んでいます…</p>
+      <button type="button" class="btn btn-primary" id="integ-recalc">照合状況を更新</button></div>`;
   }
-  const byStatus = {};
-  (snap.customers || []).forEach(r => { byStatus[r.status] = (byStatus[r.status] || 0) + 1; });
+  const counts = snap.counts || {};
   const survey = snap.survey || { targets: [] };
   const targets = survey.targets || [];
   const loadedCount = targets.filter(t => t.status === "loaded" || t.status === "reviewed").length;
   const reviewedCount = targets.filter(t => t.status === "reviewed" || t.status === "skipped").length;
   const paperPages = (snap.customers || []).reduce((n, r) => n + (r.pageCountHave || 0), 0);
   const custWithPaper = (snap.customers || []).filter(r => r.templateCount > 0).length;
+  const openCount = snap.openIssueCount || 0;
+  const needsReview = counts.needs_review || 0;
+  const unsurveyed = counts.unsurveyed || 0;
+
+  const nextSteps = [];
+  if (!targets.length) nextSteps.push("登録作業台でExcelを読み込む（調査一覧へ自動追加されます）");
+  else if (reviewedCount < targets.length) nextSteps.push(`読み込んだExcelの内容確認を進める（残り ${targets.length - reviewedCount} 件）`);
+  else if (!survey.allTargetsReviewed) nextSteps.push("対象のExcelがすべて揃ったか確認し、「全体の調査を完了にする」を押す");
+  if (needsReview) nextSteps.push(`不一致・要確認の客先 ${needsReview} 件を開き、確認事項に回答する`);
+  if (openCount) nextSteps.push(`確認票を出してネクサスへ渡す（いま ${openCount} 件）`);
+  if (!nextSteps.length) nextSteps.push("大きな未解決はありません。グループ別の進捗を見て残りを進めましょう");
 
   const surveyRows = targets.map(t => `
     <div class="integ-survey-row" data-survey-id="${esc(t.id)}">
       <div>
-        <div style="font-weight:700;font-size:13px">${esc(t.label || t.id)}</div>
-        <div style="font-size:11px;color:#5a7a90">グループ: ${esc(t.groupName || "（未設定）")} · 状態: ${esc(t.status || "pending")}${t.fileNameHint ? ` · ファイル目安: ${esc(t.fileNameHint)}` : ""}</div>
+        <div style="font-weight:700;font-size:13px">${esc(t.label || t.fileName || "Excel")}</div>
+        <div style="font-size:11px;color:#5a7a90">${esc(t.groupName || "グループ未設定")} · ${esc(surveyStatusLabel(t.status))}${t.fileName ? ` · ${esc(t.fileName)}` : ""}</div>
         <div style="font-size:11px;color:#7a8a9a">${esc(t.note || "")}</div>
       </div>
       <div class="row-btns" style="gap:4px;flex-wrap:wrap">
-        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="loaded">読込済</button>
-        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="reviewed">確認完了</button>
-        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="pending">未着手</button>
-        <button type="button" class="btn" data-survey-del="${esc(t.id)}" style="color:#993c1d">削除</button>
+        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="reviewed">内容を確認済みにする</button>
+        <button type="button" class="btn" data-survey-status="${esc(t.id)}" data-status="loaded">読込済みに戻す</button>
+        <button type="button" class="btn" data-survey-del="${esc(t.id)}" style="color:#993c1d">一覧から外す</button>
       </div>
-    </div>`).join("") || `<p style="font-size:12px;color:#5a7a90;padding:8px">対象Excelが未登録です。下から追加してください。</p>`;
+    </div>`).join("") || `<p style="font-size:12px;color:#5a7a90;padding:8px">まだExcelがありません。下のボタンから登録作業台を開いて読み込んでください。</p>`;
 
   const ticketRows = window.LedgerIntegrity
     ? LedgerIntegrity.buildTicketRows(snap, state.integrity.ticketFilter)
     : [];
-  const openIss = Object.values(snap.issues || {}).filter(i => i && i.status !== "resolved" && i.status !== "excluded");
-  const heldIss = openIss.filter(i => i.status === "held");
-  const answeredIss = Object.values(snap.issues || {}).filter(i => i && (i.status === "answered" || i.status === "resolved"));
-
+  const ticketGroups = window.LedgerIntegrity
+    ? LedgerIntegrity.buildTicketGroups(snap, state.integrity.ticketFilter)
+    : [];
   const groupOpts = [...new Set((state.customers || []).flatMap(c => c.groups || (c.group ? [c.group] : [])).filter(Boolean))]
     .map(g => `<option value="${esc(g)}" ${state.integrity.ticketFilter.groupName === g ? "selected" : ""}>${esc(g)}</option>`)
     .join("");
-
-  const custListMini = (snap.customers || []).slice(0, 80).map(r => `
-    <div class="master-row" style="padding:6px 0">
-      <div class="master-row-body">
-        <div class="master-row-title" style="font-size:13px">${esc(r.customerName)} ${integrityBadgeHtml(r.status, { small: true, attr: `data-integ-open="${esc(r.customerKey)}"` })}</div>
-        <div class="master-row-meta">紙ページ ${r.pageCountHave}/${r.pageCountExpected} · 確認 ${ (r.issueIds || []).length }件</div>
-      </div>
-    </div>`).join("");
+  const groupProg = window.LedgerIntegrity ? LedgerIntegrity.groupProgress(snap.customers || []) : [];
 
   return `
+    <div class="integ-next">
+      <div style="font-weight:800;font-size:14px">いまの状況と、次にやること</div>
+      <p style="font-size:13px;margin:6px 0 0;color:#333">
+        客先 ${ (snap.customers || []).length } · 紙あり ${custWithPaper} · 未調査 ${unsurveyed} · 要確認 ${needsReview} · 未解決の確認事項 ${openCount}
+      </p>
+      <ol>${nextSteps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
+      <div class="row-btns" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="master-add" id="integ-open-excel">登録作業台でExcelを読む</button>
+        <button type="button" class="btn" id="integ-ticket-print">確認票を印刷</button>
+        <button type="button" class="btn" id="integ-ticket-csv">確認票CSV</button>
+        <button type="button" class="btn" id="integ-recalc" title="通常は自動更新。おかしいときだけ">照合状況を更新</button>
+      </div>
+    </div>
+
     <div class="integ-panel">
-      <h3>マスタ整合性（Phase I・読み取り専用）</h3>
+      <h3>紙台帳・マスタ照合管理</h3>
       <p style="font-size:12px;color:#5a7a90;margin:0 0 8px;line-height:1.5">
-        マスタ・伝票・請求・履歴への書き込みはしません。照合メタは端末内のみ（デモ分離）。移行パックに同梱できます。
-        テンプレ登録済／マスタ照合済／読取検証済は別管理です。半自動登録の本番書込はリハーサル後＋サーバー権限を別途検討します。
+        マスタや伝票には書き込みません。未調査の客先だけでは確認事項を作りません。
       </p>
       <div class="integ-stat-grid">
         <div class="integ-stat"><div class="n">${(snap.customers || []).length}</div><div class="l">客先数</div></div>
-        <div class="integ-stat"><div class="n">${custWithPaper}</div><div class="l">紙テンプレあり客先</div></div>
-        <div class="integ-stat"><div class="n">${paperPages}</div><div class="l">紙台帳ページ数（登録済）</div></div>
-        <div class="integ-stat"><div class="n">${byStatus.matched || 0}</div><div class="l">照合済</div></div>
-        <div class="integ-stat"><div class="n">${(byStatus.item_mismatch || 0) + (byStatus.partial || 0)}</div><div class="l">品目・ページ要確認</div></div>
-        <div class="integ-stat"><div class="n">${byStatus.no_paper_pending || 0}</div><div class="l">紙なし(調査中)</div></div>
-        <div class="integ-stat"><div class="n">${byStatus.no_paper_confirmed || 0}</div><div class="l">紙なし(確認済)</div></div>
-        <div class="integ-stat"><div class="n">${openIss.length}</div><div class="l">未解決の確認ID</div></div>
-      </div>
-      <div class="row-btns" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        <button type="button" class="btn btn-primary" id="integ-recalc">照合を再計算</button>
-        <button type="button" class="btn" id="integ-ticket-csv">確認票 CSV</button>
-        <button type="button" class="btn" id="integ-ticket-print">確認票を印刷</button>
+        <div class="integ-stat"><div class="n">${paperPages}</div><div class="l">紙台帳ページ数</div></div>
+        <div class="integ-stat"><div class="n">${unsurveyed}</div><div class="l">未調査</div></div>
+        <div class="integ-stat"><div class="n">${counts.in_progress || 0}</div><div class="l">確認作業中</div></div>
+        <div class="integ-stat"><div class="n">${needsReview}</div><div class="l">不一致・要確認</div></div>
+        <div class="integ-stat"><div class="n">${counts.matched || 0}</div><div class="l">照合済み</div></div>
+        <div class="integ-stat"><div class="n">${counts.no_paper_confirmed || 0}</div><div class="l">紙台帳なし（確認済）</div></div>
+        <div class="integ-stat"><div class="n">${openCount}</div><div class="l">未解決の確認事項</div></div>
       </div>
     </div>
 
     <div class="integ-panel">
-      <h3>Excel調査進捗</h3>
-      <p style="font-size:12px;color:#854f0b;margin:0 0 8px;line-height:1.5">
-        「ファイルを読んだ」だけでは調査完了にしません。対象一覧の<strong>確認完了</strong>と、必要なら「全対象の調査完了」を別に付けます。
-        未読込と「調査の結果紙がない」は別状態です。
+      <h3>Excelの調査状況</h3>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px;line-height:1.5">
+        登録作業台で読んだExcelはここに自動で入ります。読んだだけでは完了にしません。内容を見たあと「内容を確認済み」にしてください。
       </p>
       <div class="integ-stat-grid">
-        <div class="integ-stat"><div class="n">${targets.length}</div><div class="l">対象Excel数</div></div>
-        <div class="integ-stat"><div class="n">${loadedCount}</div><div class="l">読込済以上</div></div>
-        <div class="integ-stat"><div class="n">${reviewedCount}</div><div class="l">確認完了</div></div>
-        <div class="integ-stat"><div class="n">${survey.allTargetsReviewed ? "済" : "未"}</div><div class="l">全対象調査完了フラグ</div></div>
+        <div class="integ-stat"><div class="n">${targets.length}</div><div class="l">対象Excel</div></div>
+        <div class="integ-stat"><div class="n">${loadedCount}</div><div class="l">読込済み以上</div></div>
+        <div class="integ-stat"><div class="n">${reviewedCount}</div><div class="l">内容確認済み</div></div>
+        <div class="integ-stat"><div class="n">${survey.allTargetsReviewed ? "完了" : "未完了"}</div><div class="l">全体の調査状況</div></div>
       </div>
       <div style="background:#fff;border:1px solid #d5e0ea;border-radius:10px;margin-bottom:10px">${surveyRows}</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
-        <div><label class="lbl">対象ラベル</label><input type="text" id="integ-survey-label" placeholder="例: 医療グループ Excel"></div>
-        <div><label class="lbl">グループ</label><input type="text" id="integ-survey-group" placeholder="例: 医療"></div>
-        <div><label class="lbl">ファイル名の目安</label><input type="text" id="integ-survey-file" placeholder="例: iryo_*.xlsx"></div>
-        <div><label class="lbl">メモ</label><input type="text" id="integ-survey-note" placeholder="任意"></div>
-      </div>
       <div class="row-btns" style="gap:8px;flex-wrap:wrap">
-        <button type="button" class="master-add" id="integ-survey-add">＋ 対象を追加</button>
-        <button type="button" class="btn" id="integ-survey-complete">${survey.allTargetsReviewed ? "調査完了フラグを解除" : "全対象の調査完了にする"}</button>
+        <button type="button" class="btn" id="integ-open-excel-2">登録作業台を開く</button>
+        <button type="button" class="btn" id="integ-survey-complete">${survey.allTargetsReviewed ? "全体の調査完了を取り消す" : "対象Excelはすべて揃った・全体の調査を完了にする"}</button>
       </div>
     </div>
 
     <div class="integ-panel">
-      <h3>確認票の抽出</h3>
+      <h3>グループごとの進捗</h3>
+      <div class="master-list">${groupProg.map(g => `
+        <div class="master-row" style="padding:8px 0">
+          <div class="master-row-body">
+            <div class="master-row-title" style="font-size:13px">${esc(g.groupName)}</div>
+            <div class="master-row-meta">全体 ${g.total} · 照合済み ${g.matched} · 要確認 ${g.needs_review} · 作業中 ${g.in_progress} · 未調査 ${g.unsurveyed}</div>
+          </div>
+          <button type="button" class="btn" data-integ-filter-group="${esc(g.groupName === "（未分類）" ? "" : g.groupName)}">このグループの確認票</button>
+        </div>`).join("") || `<div class="empty" style="padding:12px">グループ情報がありません</div>`}</div>
+    </div>
+
+    <div class="integ-panel">
+      <h3>ネクサスへ渡す確認票</h3>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px">未調査だけの客先は含めません。実際に確認が必要な事項だけ出します。</p>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
         <div>
           <label class="lbl">グループ</label>
           <select id="integ-filter-group"><option value="">（全体）</option>${groupOpts}</select>
         </div>
         <div>
-          <label class="lbl">客先名（部分一致）</label>
+          <label class="lbl">客先名</label>
           <input type="text" id="integ-filter-customer" value="${esc(state.integrity.ticketFilter.customerName || "")}" placeholder="空＝全体">
         </div>
       </div>
       <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:8px">
-        <input type="checkbox" id="integ-filter-open" ${state.integrity.ticketFilter.openOnly ? "checked" : ""}>
+        <input type="checkbox" id="integ-filter-open" ${state.integrity.ticketFilter.openOnly !== false ? "checked" : ""}>
         未解決のみ
       </label>
-      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px">抽出 ${ticketRows.length} 件 · 回答済 ${answeredIss.length} · 保留 ${heldIss.length}</p>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px">客先 ${ticketGroups.length} · 確認事項 ${ticketRows.length}</p>
       <div class="row-btns" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
-        <button type="button" class="btn" id="integ-filter-apply">絞り込み反映</button>
-        <button type="button" class="btn" id="integ-ticket-csv-f">この条件で CSV</button>
-        <button type="button" class="btn" id="integ-ticket-print-f">この条件で印刷</button>
+        <button type="button" class="btn" id="integ-filter-apply">表示を更新</button>
+        <button type="button" class="btn" id="integ-ticket-csv-f">CSV</button>
+        <button type="button" class="btn" id="integ-ticket-print-f">印刷</button>
       </div>
-      <div style="max-height:220px;overflow:auto;background:#fff;border:1px solid #d5e0ea;border-radius:10px;padding:8px">
-        ${ticketRows.slice(0, 40).map(r => `<div style="font-size:12px;padding:6px 0;border-bottom:1px solid #eef2f6">
-          <code style="font-size:10px">${esc(r.issueId)}</code> · ${esc(r.customerName)} · ${esc(r.problem)}
-          <div style="color:#5a7a90">${esc(r.ask)}</div>
-        </div>`).join("") || `<div class="empty" style="padding:12px">該当なし</div>`}
+      <div style="max-height:280px;overflow:auto;background:#fff;border:1px solid #d5e0ea;border-radius:10px;padding:8px">
+        ${ticketGroups.slice(0, 40).map(g => `<div style="padding:8px 0;border-bottom:1px solid #eef2f6">
+          <div style="font-weight:700;font-size:13px">${esc(g.customerName)} <span style="font-weight:500;color:#5a7a90">${esc(g.groupName || "")}</span>
+            <button type="button" class="integ-badge integ-badge-sm" style="margin-left:6px" data-integ-open="${esc(g.customerKey)}">詳細</button>
+            <button type="button" class="btn" style="margin-left:4px;padding:4px 8px;min-height:28px" data-integ-goto-excel="${esc(g.customerName)}">登録作業へ</button>
+          </div>
+          ${g.problems.map(r => `<div style="font-size:12px;margin:4px 0 0 8px">
+            <b>${esc(r.publicNo || "—")}</b> ${esc(r.problem)}
+            <div style="color:#5a7a90">なぜ: ${esc(r.why)}</div>
+            <div style="color:#444">確認: ${esc(r.ask)}</div>
+            <div style="color:#0b5cab">回答後: ${esc(r.nextAction)}</div>
+          </div>`).join("")}
+        </div>`).join("") || `<div class="empty" style="padding:12px">いま出す確認事項はありません</div>`}
       </div>
-    </div>
-
-    <div class="integ-panel">
-      <h3>客先一覧（印タップで詳細）</h3>
-      <div class="master-list">${custListMini || `<div class="empty" style="padding:12px">客先なし</div>`}</div>
-    </div>
-    <div id="integ-print-root" style="display:none"></div>`;
+    </div>`;
 }
 
 function downloadIntegrityCsv(rows, filename) {
@@ -11102,42 +11174,54 @@ function downloadIntegrityCsv(rows, filename) {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = filename || `integrity-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename || `confirm-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 function printIntegrityTickets(rows) {
-  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>整合性確認票</title>
+  const groups = {};
+  (rows || []).forEach(r => {
+    const k = r.customerKey || r.customerName;
+    if (!groups[k]) groups[k] = { customerName: r.customerName, groupName: r.groupName, problems: [] };
+    groups[k].problems.push(r);
+  });
+  const cards = Object.values(groups).map(g => `
+    <div class="card">
+      <h2 style="font-size:15px;margin:0 0 8px">${esc(g.customerName)} <span style="font-weight:500;color:#555">（${esc(g.groupName || "グループなし")}）</span></h2>
+      ${g.problems.map(r => `
+        <div class="prob">
+          <div class="id">確認番号: ${esc(r.publicNo || "—")}</div>
+          <div class="q"><span class="lbl">発見した問題:</span> ${esc(r.problem)}</div>
+          <div class="q"><span class="lbl">なぜ問題か:</span> ${esc(r.why)}</div>
+          <div class="q"><span class="lbl">確認してほしいこと:</span> ${esc(r.ask)}</div>
+          <div class="choices"><span class="lbl">回答の選択肢:</span><br>${esc(r.choices)}</div>
+          <div><span class="lbl">選択した回答:</span><div class="ans"></div></div>
+          <div><span class="lbl">正式名称・補足:</span><div class="ans"></div></div>
+          <div class="sign">
+            <div><span class="lbl">確認者:</span><div class="ans"></div></div>
+            <div><span class="lbl">確認日:</span><div class="ans"></div></div>
+          </div>
+          <div class="q"><span class="lbl">回答後の対応:</span> ${esc(r.nextAction)}</div>
+        </div>`).join("<hr>")}
+    </div>`).join("");
+  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>紙台帳・マスタ照合 確認票</title>
     <style>
       body{font-family:sans-serif;font-size:12px;padding:16px;color:#222}
       h1{font-size:18px;margin:0 0 8px}
       .meta{color:#666;margin-bottom:16px}
-      .card{border:1px solid #333;padding:12px;margin:0 0 14px;page-break-inside:avoid}
-      .id{font-family:monospace;font-size:10px;color:#555}
+      .card{border:1px solid #333;padding:12px;margin:0 0 16px;page-break-inside:avoid}
+      .prob{margin:8px 0}
+      .id{font-size:12px;font-weight:700;color:#333}
       .q{margin:6px 0} .lbl{font-weight:700}
       .ans{border:1px solid #999;min-height:28px;margin:4px 0 8px;padding:4px}
       .choices{margin:4px 0 8px;line-height:1.6}
       .sign{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+      hr{border:none;border-top:1px dashed #ccc;margin:12px 0}
     </style></head><body>
-    <h1>マスタ整合性 確認票（ネクサス提出用）</h1>
-    <div class="meta">発行: ${esc(new Date().toLocaleString("ja-JP"))} · 件数 ${rows.length} · 書き込みなし（回答は後から端末へ手入力）</div>
-    ${rows.map(r => `
-      <div class="card">
-        <div class="id">確認ID: ${esc(r.issueId)}</div>
-        <div class="q"><span class="lbl">客先:</span> ${esc(r.customerName)}　<span class="lbl">グループ:</span> ${esc(r.groupName || "—")}</div>
-        <div class="q"><span class="lbl">発見した問題:</span> ${esc(r.problem)}</div>
-        <div class="q"><span class="lbl">なぜ問題か:</span> ${esc(r.why)}</div>
-        <div class="q"><span class="lbl">具体的な確認事項:</span> ${esc(r.ask)}</div>
-        <div class="choices"><span class="lbl">回答の選択肢:</span><br>${esc(r.choices)}</div>
-        <div><span class="lbl">選択した回答:</span><div class="ans"></div></div>
-        <div><span class="lbl">正式名称・補足:</span><div class="ans"></div></div>
-        <div class="sign">
-          <div><span class="lbl">確認者:</span><div class="ans"></div></div>
-          <div><span class="lbl">確認日:</span><div class="ans"></div></div>
-        </div>
-        <div class="q"><span class="lbl">回答後の対応:</span> ${esc(r.nextAction)}</div>
-      </div>`).join("")}
+    <h1>紙台帳・マスタ照合 確認票</h1>
+    <div class="meta">発行: ${esc(new Date().toLocaleString("ja-JP"))} · 客先 ${Object.keys(groups).length} · 事項 ${rows.length}</div>
+    ${cards || "<p>確認事項はありません。</p>"}
     </body></html>`;
   const w = window.open("", "_blank");
   if (!w) { toast("印刷ウィンドウを開けませんでした", "error"); return; }
@@ -11154,8 +11238,34 @@ function renderMasterTab() {
   const itemSection = section === "items";
   const templateSection = section === "templates" && canUseTemplateLab();
   const integritySection = section === "integrity" && canUseTemplateLab();
-  const grouped = customersGrouped();
+  const lf = state.integrity.listFilter || { query: "", group: "", status: "" };
+  const groupedAll = customersGrouped();
+  const groupProg = (window.LedgerIntegrity && state.integrity.snap)
+    ? LedgerIntegrity.groupProgress(state.integrity.snap.customers || [])
+    : [];
+  const filterQ = String(lf.query || "").trim().toLowerCase();
+  const grouped = groupedAll.map(({ group, customers }) => {
+    if (lf.group && group !== lf.group) return null;
+    const filtered = customers.filter(c => {
+      if (filterQ && !String(c.name || "").toLowerCase().includes(filterQ)) return false;
+      if (lf.status) {
+        const integ = findIntegrityCustomer(c.id || c.name) || findIntegrityCustomer(c.name);
+        const st = integ ? integ.status : "unsurveyed";
+        if (st !== lf.status) return false;
+      }
+      return true;
+    });
+    if (!filtered.length) return null;
+    return { group, customers: filtered };
+  }).filter(Boolean);
+  const statusFilterOpts = Object.values((window.LedgerIntegrity && LedgerIntegrity.STATUS) || {})
+    .map(s => `<option value="${esc(s.key)}" ${lf.status === s.key ? "selected" : ""}>${esc(s.label)}</option>`)
+    .join("");
+  const groupFilterOpts = groupedAll.map(({ group }) =>
+    `<option value="${esc(group)}" ${lf.group === group ? "selected" : ""}>${esc(group)}</option>`
+  ).join("");
   const custRows = grouped.map(({ group, customers }) => {
+    const gp = groupProg.find(g => g.groupName === group || (group === "未分類" && g.groupName === "（未分類）"));
     const rows = customers.map((c, gi) => {
       const count = customerItemRows(c.name).length;
       const gName = customerGroupsLabel(c);
@@ -11163,12 +11273,13 @@ function renderMasterTab() {
       const canDown = gi < customers.length - 1;
       const integ = findIntegrityCustomer(c.id || c.name) || findIntegrityCustomer(c.name);
       const badge = integ
-        ? integrityBadgeHtml(integ.status, { small: true, attr: `data-integ-open="${esc(integ.customerKey)}"` })
-        : `<button type="button" class="integ-badge integ-badge-sm" style="color:#5a7a90;background:#eef2f6" data-integ-open="${esc(c.id || c.name)}" title="照合を計算">照合?</button>`;
+        ? integrityBadgeHtml(integ.status, { attr: `data-integ-open="${esc(integ.customerKey)}"` })
+        : `<button type="button" class="integ-badge integ-badge-tap" style="color:#5a7a90;background:#eef2f6" data-integ-open="${esc(c.id || c.name)}" title="確認事項を見る">未調査</button>`;
       return `<div class="master-row">
       <div class="master-row-body">
-        <div class="master-row-title">${esc(c.name)} ${badge}</div>
-        <div class="master-row-meta">品目 ${count} 件${c.id ? ` · ID ${esc(c.id)}` : ""} · ${esc(gName)}${integ ? ` · 紙ページ ${integ.pageCountHave}/${integ.pageCountExpected}` : ""}</div>
+        <div class="master-row-title" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${esc(c.name)}</div>
+        <div class="master-row-meta">品目 ${count} 件 · ${esc(gName)}${integ && integ.templateCount ? ` · 紙ページ ${integ.pageCountHave}/${integ.pageCountExpected}` : ""}</div>
+        <div class="integ-meta-line">${badge}</div>
       </div>
       ${fullEdit ? `<div class="master-row-actions">
         <button type="button" class="master-btn master-btn-move" data-master-move="${esc(c.name)}" data-master-move-group="${esc(group)}" data-dir="-1" ${canUp ? "" : "disabled"} aria-label="上へ">↑</button>
@@ -11179,7 +11290,9 @@ function renderMasterTab() {
     </div>`;
     }).join("");
     return `<div class="master-group">
-      <div class="master-group-title">${esc(group)}（${customers.length}）</div>
+      <div class="master-group-title">${esc(group)}（表示 ${customers.length}）
+        ${gp ? `<span style="font-weight:500;color:#5a7a90;font-size:12px"> · 照合済み ${gp.matched} / 要確認 ${gp.needs_review} / 未調査 ${gp.unsurveyed}</span>` : ""}
+      </div>
       ${rows}
     </div>`;
   }).join("");
@@ -11258,10 +11371,25 @@ function renderMasterTab() {
       <div class="master-toolbar-actions">
         <button type="button" class="master-add" id="master-add-customer">＋ 客先を追加</button>
         <button type="button" class="btn" id="master-sort-customers">名前順に並べ替え</button>
-        <button type="button" class="btn" id="integ-recalc-master">照合印を更新</button>
-        <span style="font-size:12px;color:#666">↑↓でグループ内の順番を変更（伝票アプリと共有）· 印はマスタ非書込</span>
+        <button type="button" class="btn" id="integ-recalc-master">照合状況を更新</button>
       </div>
-      <div class="master-list">${custRows || `<div class="empty" style="padding:24px">客先がありません</div>`}</div>`;
+      <div class="integ-filter-bar">
+        <div>
+          <label class="lbl">客先名で検索</label>
+          <input type="text" id="integ-list-query" value="${esc(lf.query || "")}" placeholder="名前の一部">
+        </div>
+        <div>
+          <label class="lbl">グループ</label>
+          <select id="integ-list-group"><option value="">すべて</option>${groupFilterOpts}</select>
+        </div>
+        <div>
+          <label class="lbl">照合状況</label>
+          <select id="integ-list-status"><option value="">すべて</option>${statusFilterOpts}</select>
+        </div>
+        <button type="button" class="btn" id="integ-list-apply">絞り込み</button>
+      </div>
+      <p style="font-size:12px;color:#5a7a90;margin:0 0 8px">色の付いた照合印を押すと確認事項が開きます（削除ボタンとは離れています）</p>
+      <div class="master-list">${custRows || `<div class="empty" style="padding:24px">条件に合う客先がありません</div>`}</div>`;
   } else if (groupSection) {
     body = `
       <p class="sync-note" style="margin:0 0 10px">グループの追加・改名・並べ替え・削除ができます。削除すると所属客先は未分類になります。</p>
@@ -11318,7 +11446,7 @@ function renderMasterTab() {
         <button type="button" class="master-subtab${groupSection ? " active" : ""}" data-master-section="groups">グループ</button>
         <button type="button" class="master-subtab${itemSection ? " active" : ""}" data-master-section="items">品目</button>
         ${canUseTemplateLab() ? `<button type="button" class="master-subtab${templateSection ? " active" : ""}" data-master-section="templates">台帳テンプレート管理</button>` : ""}
-        ${canUseTemplateLab() ? `<button type="button" class="master-subtab${integritySection ? " active" : ""}" data-master-section="integrity">整合性</button>` : ""}
+        ${canUseTemplateLab() ? `<button type="button" class="master-subtab${integritySection ? " active" : ""}" data-master-section="integrity">紙台帳照合</button>` : ""}
       </div>` : ""}
       ${body}
     </div>

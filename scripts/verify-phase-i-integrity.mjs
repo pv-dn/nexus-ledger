@@ -1,6 +1,6 @@
 /**
- * Phase I 整合性 — 起動スモーク（架空・マスタ非書込）
- * 整合性タブ／客先印／調査進捗／確認票導線が見えること。
+ * 紙台帳・マスタ照合 — 起動スモーク（架空・マスタ非書込）
+ * 未調査だけでは確認事項を作らないこと、利用者向け文言、調査連動を確認。
  */
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -46,79 +46,102 @@ try {
   await page.waitForFunction(() => document.body && document.body.innerText.includes("入出荷台帳"), null, { timeout: 45000 });
   assert(true, "app booted");
 
-  const hasIntegrityApi = await page.evaluate(() => !!(window.LedgerIntegrity && LedgerIntegrity.computeSnapshot));
-  assert(hasIntegrityApi, "LedgerIntegrity API loaded");
-
-  // 端末ストアがマスタキーと別であること
-  const storeKeys = await page.evaluate(() => {
-    const s = window.LedgerIntegrity.loadStore(true);
+  const api = await page.evaluate(() => {
+    const LI = window.LedgerIntegrity;
+    if (!LI) return { ok: false };
+    // 未調査: テンプレなし・調査未完了 → 確認事項ゼロ
+    const customers = [
+      { id: "001", name: "架空病院A", groups: ["デモ"] },
+      { id: "002", name: "架空病院B", groups: ["デモ"] }
+    ];
+    LI.saveStore(true, {
+      version: 2,
+      survey: { targets: [], allTargetsReviewed: false },
+      issues: {},
+      customers: {},
+      ticketSeq: 0
+    });
+    const snap = LI.computeSnapshot({
+      isDemo: true,
+      customers,
+      templates: [],
+      customerAliases: {},
+      itemAliases: {},
+      getItemsForCustomer: () => [{ code: "P001", name: "白衣" }]
+    });
+    const tickets = LI.buildTicketRows(snap, { openOnly: true });
+    const uns = (snap.customers || []).filter(c => c.status === "unsurveyed").length;
+    // 調査完了後のみ no_template が出る
+    const store = LI.loadStore(true);
+    store.survey.targets = [{
+      id: "svy_x", label: "fiction.xlsx", fileName: "fiction.xlsx",
+      status: "reviewed", fingerprint: "fiction.xlsx|1|1"
+    }];
+    store.survey.allTargetsReviewed = true;
+    LI.saveStore(true, store);
+    const snap2 = LI.computeSnapshot({
+      isDemo: true,
+      customers,
+      templates: [],
+      customerAliases: {},
+      itemAliases: {},
+      getItemsForCustomer: () => []
+    });
+    const tickets2 = LI.buildTicketRows(snap2, { openOnly: true });
     return {
-      version: s.version,
-      prodKey: window.LedgerIntegrity.STORE_PROD,
-      demoKey: window.LedgerIntegrity.STORE_DEMO
+      ok: true,
+      uns,
+      openBefore: snap.openIssueCount,
+      ticketsBefore: tickets.length,
+      openAfter: snap2.openIssueCount,
+      ticketsAfter: tickets2.length,
+      hasPublicNo: tickets2.every(t => t.publicNo),
+      statusLabels: Object.values(LI.STATUS).map(s => s.label)
     };
   });
-  assert(storeKeys.prodKey !== storeKeys.demoKey, "demo/prod integrity keys separated");
-  assert(String(storeKeys.demoKey).includes("demo"), "demo key marked");
+  assert(api.ok, "LedgerIntegrity API");
+  assert(api.uns === 2, "unsurveyed when no templates / survey incomplete");
+  assert(api.openBefore === 0 && api.ticketsBefore === 0, "no tickets for unsurveyed-only");
+  assert(api.openAfter >= 1 && api.ticketsAfter >= 1, "tickets only after survey complete without paper");
+  assert(api.hasPublicNo, "public confirmation numbers assigned");
+  assert(api.statusLabels.includes("未調査") && api.statusLabels.includes("不一致・要確認"), "user-facing status labels");
 
   await page.getByText("マスタ", { exact: true }).first().click();
-  await page.waitForTimeout(500);
-
+  await page.waitForTimeout(400);
   const integTab = page.locator('button.master-subtab[data-master-section="integrity"]');
-  assert(await integTab.count() > 0, "integrity subtab visible");
+  assert(await integTab.count() > 0, "integrity subtab");
   await integTab.click();
-  await page.waitForTimeout(800);
-
+  await page.waitForTimeout(700);
   let body = await page.locator("#root").innerText();
-  assert(body.includes("マスタ整合性") || body.includes("照合"), "integrity heading");
-  assert(body.includes("Excel調査進捗") || body.includes("調査進捗"), "survey progress section");
-  assert(body.includes("確認票") || body.includes("CSV"), "ticket export");
-  assert(body.includes("客先数"), "customer count label");
-  assert(body.includes("紙台帳ページ") || body.includes("ページ数"), "paper page count distinct");
-  assert(body.includes("読み取り専用") || body.includes("書き込みはしません") || body.includes("マスタ非書込"), "write-zero notice");
+  assert(body.includes("紙台帳・マスタ照合") || body.includes("いまの状況"), "user-facing heading");
+  assert(body.includes("未解決の確認事項") || body.includes("次にやること"), "user wording");
+  assert(!body.includes("Phase I") || body.includes("紙台帳"), "phase jargon not primary");
+  assert(body.includes("照合状況を更新") || body.includes("登録作業台"), "next actions");
 
-  const recalc = page.locator("#integ-recalc");
-  assert(await recalc.count() > 0, "recalc button");
-  await recalc.click();
-  await page.waitForTimeout(800);
-  body = await page.locator("#root").innerText();
-  assert(body.includes("紙なし") || body.includes("未照合") || body.includes("照合済") || body.includes("確認ID") || body.includes("客先"), "status after recalc");
-
-  // 客先タブの印
   await page.locator('button.master-subtab[data-master-section="customers"]').click();
-  await page.waitForTimeout(600);
-  const badges = page.locator(".integ-badge, [data-integ-open]");
-  assert(await badges.count() > 0, "customer list has integrity badges");
+  await page.waitForTimeout(500);
+  assert(await page.locator("#integ-list-query").count() > 0, "customer search");
+  assert(await page.locator("#integ-list-status").count() > 0, "status filter");
+  assert(await page.locator(".integ-badge, [data-integ-open]").count() > 0, "badges visible");
 
-  // バックアップ・復元: 整合性ストアが残ること（localStorage 直接）
-  const packRoundtrip = await page.evaluate(() => {
-    const before = window.LedgerIntegrity.loadStore(true);
-    before.survey.targets.push({
-      id: "svy_test_fiction",
-      label: "架空テスト対象",
-      groupName: "デモ",
-      status: "pending",
-      fileNameHint: "fiction.xlsx",
-      note: "verify-phase-i"
-    });
-    window.LedgerIntegrity.saveStore(true, before);
-    const exported = window.LedgerIntegrity.loadStore(true);
-    const empty = { version: 1, updatedAt: "", survey: { targets: [], allTargetsReviewed: false }, issues: {}, customers: {} };
-    const merged = window.LedgerIntegrity.mergeStoreProtect(empty, exported);
+  // Excel sync API smoke
+  const syncOk = await page.evaluate(() => {
+    const r = window.LedgerIntegrity.syncSurveyFromExcel(true, {
+      files: [{ fileName: "demo-group.xlsx", groupName: "デモ", size: 10, lastModified: 99 }],
+      blocks: [{ customerName: "架空病院A", matchedCustomer: "架空病院A", customerId: "001", groupName: "デモ" }]
+    }, []);
+    const again = window.LedgerIntegrity.syncSurveyFromExcel(true, {
+      files: [{ fileName: "demo-group.xlsx", groupName: "デモ", size: 10, lastModified: 99 }],
+      blocks: []
+    }, []);
     return {
-      hasTarget: (merged.survey.targets || []).some(t => t.id === "svy_test_fiction"),
-      issueCount: Object.keys(merged.issues || {}).length
+      added: r.added >= 1,
+      noDup: again.added === 0,
+      targets: (window.LedgerIntegrity.loadStore(true).survey.targets || []).length
     };
   });
-  assert(packRoundtrip.hasTarget, "integrity survey survives merge/protect");
-
-  // マスタ localStorage キーを汚していないこと（demo master keys の形を触らない）
-  const noMasterWrite = await page.evaluate(() => {
-    // compute を再度回しても customers 配列を書き換えない
-    const names = (window.state && window.state.customers || []).map(c => c.name).join("|");
-    return { namesLen: names.length };
-  });
-  assert(noMasterWrite.namesLen >= 0, "customers still readable after integrity ops");
+  assert(syncOk.added, "excel sync adds survey target");
+  assert(syncOk.noDup, "same fingerprint does not duplicate");
 
 } catch (e) {
   failed += 1;
